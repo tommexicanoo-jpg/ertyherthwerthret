@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "arenapvp",
+  "version": "1.0.0",
+  "name": "Arena PvP Caos",
+  "description": "Arena PvP gigante con eventos random y armas absurdas. Solo hace falta en el servidor.",
+  "environment": "*",
+  "entrypoints": { "main": ["com.arenapvp.ArenaPvp"] },
+  "depends": { "fabricloader": ">=0.16.0", "minecraft": "1.21.1", "java": ">=21", "fabric-api": "*" }
+}
