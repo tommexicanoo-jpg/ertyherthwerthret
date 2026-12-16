@@ -40,7 +40,25 @@ public class Arena {
                     new Block[]{Blocks.DEAD_BUSH, Blocks.DEAD_BUSH, Blocks.CACTUS}),
             new Tema("Jardín de Cerezos", Blocks.GRASS_BLOCK, Blocks.DIRT, Blocks.TUFF, Blocks.QUARTZ_BRICKS,
                     Blocks.CHERRY_PLANKS, Blocks.CHERRY_LOG, Blocks.CHERRY_LEAVES, Blocks.DIRT_PATH,
-                    new Block[]{Blocks.PINK_TULIP, Blocks.ALLIUM, Blocks.SHORT_GRASS, Blocks.SHORT_GRASS})
+                    new Block[]{Blocks.PINK_TULIP, Blocks.ALLIUM, Blocks.SHORT_GRASS, Blocks.SHORT_GRASS}),
+            new Tema("El End", Blocks.END_STONE, Blocks.END_STONE, Blocks.OBSIDIAN, Blocks.END_STONE_BRICKS,
+                    Blocks.PURPUR_BLOCK, Blocks.PURPUR_PILLAR, Blocks.AMETHYST_BLOCK, Blocks.CRYING_OBSIDIAN,
+                    new Block[]{Blocks.END_ROD, Blocks.AMETHYST_CLUSTER}),
+            new Tema("Cueva Profunda", Blocks.STONE, Blocks.STONE, Blocks.DEEPSLATE, Blocks.MOSSY_STONE_BRICKS,
+                    Blocks.OAK_PLANKS, Blocks.OAK_LOG, Blocks.AZALEA_LEAVES, Blocks.GRAVEL,
+                    new Block[]{Blocks.BROWN_MUSHROOM, Blocks.RED_MUSHROOM, Blocks.AMETHYST_CLUSTER}),
+            new Tema("Fortaleza Sith", Blocks.BLACKSTONE, Blocks.BASALT, Blocks.OBSIDIAN, Blocks.RED_NETHER_BRICKS,
+                    Blocks.CRIMSON_PLANKS, Blocks.POLISHED_BASALT, Blocks.NETHER_WART_BLOCK, Blocks.SMOOTH_BASALT,
+                    new Block[]{Blocks.REDSTONE_TORCH, Blocks.CRIMSON_ROOTS}),
+            new Tema("Abismo del Warden", Blocks.SCULK, Blocks.DEEPSLATE, Blocks.DEEPSLATE, Blocks.DEEPSLATE_TILES,
+                    Blocks.DARK_OAK_PLANKS, Blocks.DARK_OAK_LOG, Blocks.SCULK, Blocks.POLISHED_DEEPSLATE,
+                    new Block[]{Blocks.SCULK_SENSOR, Blocks.SOUL_TORCH}),
+            new Tema("Volcán de Lava", Blocks.BASALT, Blocks.BLACKSTONE, Blocks.NETHERRACK, Blocks.NETHER_BRICKS,
+                    Blocks.CRIMSON_PLANKS, Blocks.STRIPPED_CRIMSON_STEM, Blocks.SHROOMLIGHT, Blocks.SMOOTH_BASALT,
+                    new Block[]{Blocks.CRIMSON_ROOTS, Blocks.CRIMSON_FUNGUS}),
+            new Tema("Reino del Cielo", Blocks.WHITE_WOOL, Blocks.LIGHT_GRAY_WOOL, Blocks.CALCITE, Blocks.SMOOTH_QUARTZ,
+                    Blocks.BIRCH_PLANKS, Blocks.BIRCH_LOG, Blocks.FLOWERING_AZALEA_LEAVES, Blocks.LIGHT_BLUE_STAINED_GLASS,
+                    new Block[]{Blocks.WHITE_TULIP, Blocks.OXEYE_DAISY, Blocks.LILY_OF_THE_VALLEY})
     };
 
     public static final int TOTAL_TEMAS = TEMAS.length;
@@ -107,6 +125,7 @@ public class Arena {
         decoracion();
         flora();
         muralla();
+        if (tieneTecho()) techo();
     }
 
     public int altura(int x, int z) {
@@ -399,8 +418,41 @@ public class Arena {
         return Math.hypot(x, z) < radio * 0.7;
     }
 
+    private Block liquido() {
+        return switch (tema.nombre()) {
+            case "Volcán de Lava", "Fortaleza Sith" -> Blocks.LAVA;
+            case "El End", "Abismo del Warden", "Reino del Cielo" -> null;
+            default -> Blocks.WATER;
+        };
+    }
+
+    private boolean tieneTecho() {
+        return tema.nombre().equals("Cueva Profunda") || tema.nombre().equals("Abismo del Warden");
+    }
+
+    /** Techo de roca con estalactitas y luces para las cuevas. */
+    private void techo() {
+        Block luz = tema.nombre().equals("Cueva Profunda") ? Blocks.GLOWSTONE : Blocks.SOUL_LANTERN;
+        int base = SUELO + 40;
+        for (int x = -radio; x <= radio; x++)
+            for (int z = -radio; z <= radio; z++) {
+                if (Math.hypot(x, z) > radio) continue;
+                int y = base + (int) Math.round(Math.sin(x / 7.0 + fase1) * Math.cos(z / 8.0 + fase2) * 1.5);
+                poner(x, y, z, tema.roca());
+                poner(x, y + 1, z, tema.roca());
+                if (x % 6 == 0 && z % 6 == 0) {
+                    poner(x, y - 1, z, luz);
+                } else if (azar.nextInt(14) == 0) {
+                    int largo = 2 + azar.nextInt(5);
+                    for (int k = 1; k <= largo; k++) poner(x, y - k, z, tema.roca());
+                }
+            }
+    }
+
     private void charcos() {
-        int cuantos = 2 + radio / 30;
+        Block liq = liquido();
+        if (liq == null) return;
+        int cuantos = (liq == Blocks.LAVA ? 4 : 2) + radio / 30;
         for (int intento = 0; intento < 80 && charcos.size() < cuantos; intento++) {
             double a = azar.nextDouble() * Math.PI * 2, d = radio * (0.28 + azar.nextDouble() * 0.38);
             int x = (int) (Math.cos(a) * d), z = (int) (Math.sin(a) * d);
@@ -416,9 +468,9 @@ public class Arena {
                     if (dd > r) continue;
                     int h = altura(x + dx, z + dz);
                     for (int y = hmin; y <= h + 1; y++) bloques.put(new BlockPos(x + dx, y, z + dz), Blocks.AIR.getDefaultState());
-                    poner(x + dx, hmin - 2, z + dz, Blocks.CLAY);
-                    poner(x + dx, hmin - 1, z + dz, Blocks.WATER);
-                    if (dd < r - 0.5 && azar.nextInt(5) == 0) poner(x + dx, hmin, z + dz, Blocks.LILY_PAD);
+                    poner(x + dx, hmin - 2, z + dz, liq == Blocks.LAVA ? Blocks.BLACKSTONE : Blocks.CLAY);
+                    poner(x + dx, hmin - 1, z + dz, liq);
+                    if (liq == Blocks.WATER && dd < r - 0.5 && azar.nextInt(5) == 0) poner(x + dx, hmin, z + dz, Blocks.LILY_PAD);
                 }
         }
     }

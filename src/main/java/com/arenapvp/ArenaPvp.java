@@ -97,7 +97,7 @@ public class ArenaPvp implements ModInitializer {
                 }))
                 .then(literal("generar").requires(ArenaPvp::admin)
                         .executes(c -> responder(c.getSource(), partida.generar(60)))
-                        .then(argument("radio", IntegerArgumentType.integer(40, 100))
+                        .then(argument("radio", IntegerArgumentType.integer(40, 250))
                                 .executes(c -> responder(c.getSource(),
                                         partida.generar(IntegerArgumentType.getInteger(c, "radio"))))))
                 .then(literal("iniciar").requires(ArenaPvp::admin)

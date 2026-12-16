@@ -354,7 +354,7 @@ public class Eventos {
     /** Punto del suelo a una fracción del radio actual de la zona, en una dirección al azar. */
     private static BlockPos superficie(Partida g, double fraccion) {
         double a = g.azar.nextDouble() * Math.PI * 2, d = Math.max(4, g.zona * fraccion * g.azar.nextDouble());
-        BlockPos pos = new BlockPos((int) (Math.cos(a) * d), 110, (int) (Math.sin(a) * d));
+        BlockPos pos = new BlockPos((int) (Math.cos(a) * d), 100, (int) (Math.sin(a) * d));
         while (pos.getY() > 50 && g.mundo().getBlockState(pos.down()).isAir()) pos = pos.down();
         return pos;
     }
