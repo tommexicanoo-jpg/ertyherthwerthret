@@ -21,11 +21,24 @@ import net.minecraft.registry.RegistryKeys;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.entity.EntityType;
+import net.minecraft.entity.LightningEntity;
+import net.minecraft.particle.ParticleEffect;
+import net.minecraft.particle.ParticleTypes;
+import net.minecraft.sound.SoundCategory;
+import net.minecraft.sound.SoundEvent;
+import net.minecraft.sound.SoundEvents;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 public class Armas {
@@ -60,8 +73,173 @@ public class Armas {
             new Arma("ballesta", Items.CROSSBOW, "Ballesta Triple", "Tres por uno", Formatting.BLUE, 0, 0,
                     Enchantments.MULTISHOT, 1, Enchantments.QUICK_CHARGE, 2),
             new Arma("mazo", Items.MACE, "Martillo del Cielo", "Cae desde arriba", Formatting.DARK_RED, 6, -3.2,
-                    Enchantments.DENSITY, 2)
+                    Enchantments.DENSITY, 2),
+            // --- A distancia ---
+            new Arma("sniper", Items.SPYGLASS, "Catalejo Sniper", "Clic derecho: disparo de largo alcance", Formatting.AQUA, 0, 0),
+            new Arma("escopeta", Items.GUNPOWDER, "Escopeta de Pólvora", "Clic derecho: 6 perdigones", Formatting.GOLD, 0, 0),
+            new Arma("laser", Items.AMETHYST_SHARD, "Cristal Láser", "Clic derecho: ráfaga láser", Formatting.LIGHT_PURPLE, 0, 0),
+            new Arma("zeus", Items.LIGHTNING_ROD, "Vara de Zeus", "Clic derecho: un rayo donde miras", Formatting.YELLOW, 0, 0),
+            new Arma("tridente", Items.TRIDENT, "Lanza Boomerang", "Lánzala, vuelve sola", Formatting.DARK_AQUA, 0, 0,
+                    Enchantments.LOYALTY, 3),
+            new Arma("arcofuego", Items.BOW, "Arco Ígneo", "Flechas en llamas", Formatting.RED, 0, 0,
+                    Enchantments.FLAME, 1, Enchantments.INFINITY, 1),
+            new Arma("perforadora", Items.CROSSBOW, "Ballesta Perforadora", "Atraviesa a todos", Formatting.DARK_GRAY, 0, 0,
+                    Enchantments.PIERCING, 4, Enchantments.QUICK_CHARGE, 1)
     );
+
+    // ---------------- Objetos de movimiento ----------------
+
+    private record Util(String id, Item item, String nombre, String lore, Formatting color) {}
+
+    private static final List<Util> UTILES = List.of(
+            new Util("impulso", Items.SLIME_BALL, "Granada de Impulso", "Clic derecho: sales disparado hacia donde miras", Formatting.GREEN),
+            new Util("turbo", Items.RABBIT_FOOT, "Pata Turbo", "Velocidad y salto por 10 s", Formatting.AQUA),
+            new Util("planeador", Items.PHANTOM_MEMBRANE, "Planeador Fantasma", "Al cielo y caída suave", Formatting.LIGHT_PURPLE)
+    );
+
+    public static ItemStack movimiento() {
+        Util u = UTILES.get(AZAR.nextInt(UTILES.size()));
+        ItemStack s = new ItemStack(u.item(), 1 + AZAR.nextInt(3));
+        s.set(DataComponentTypes.CUSTOM_NAME, Text.literal("➤ " + u.nombre()).formatted(u.color(), Formatting.BOLD));
+        s.set(DataComponentTypes.LORE, new LoreComponent(List.of(Text.literal(u.lore()).formatted(Formatting.GRAY))));
+        NbtCompound nbt = new NbtCompound();
+        nbt.putString("arena_arma", u.id());
+        s.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt));
+        return s;
+    }
+
+    private static void sonido(ServerWorld w, ServerPlayerEntity p, SoundEvent e, float tono) {
+        w.playSound(null, p.getBlockPos(), e, SoundCategory.PLAYERS, 1f, tono);
+    }
+
+    private static double largo(ServerPlayerEntity p, Vec3d ojo, Vec3d dir, double alcance) {
+        Vec3d fin = ojo.add(dir.multiply(alcance));
+        BlockHitResult r = p.getServerWorld().raycast(new RaycastContext(ojo, fin,
+                RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, p));
+        return r.getType() == HitResult.Type.MISS ? alcance : r.getPos().distanceTo(ojo);
+    }
+
+    private static ServerPlayerEntity primero(ServerPlayerEntity p, Partida g, Vec3d ojo, Vec3d dir, double max, double margen) {
+        ServerPlayerEntity mejor = null;
+        double mt = max;
+        for (ServerPlayerEntity v : g.jugadoresVivos()) {
+            if (v == p) continue;
+            Vec3d rel = v.getPos().add(0, v.getHeight() / 2, 0).subtract(ojo);
+            double t = rel.dotProduct(dir);
+            if (t < 0 || t > mt) continue;
+            double lado = rel.subtract(dir.multiply(t)).length();
+            if (lado <= v.getHeight() * 0.4 + margen) {
+                mejor = v;
+                mt = t;
+            }
+        }
+        return mejor;
+    }
+
+    private static void estela(ServerWorld w, Vec3d ojo, Vec3d dir, double largo, ParticleEffect tipo, double paso) {
+        for (double t = 1; t < largo; t += paso) {
+            Vec3d q = ojo.add(dir.multiply(t));
+            w.spawnParticles(tipo, q.x, q.y - 0.1, q.z, 1, 0, 0, 0, 0);
+        }
+    }
+
+    private static void herir(ServerPlayerEntity atacante, ServerPlayerEntity v, float dano) {
+        v.damage(atacante.getServerWorld().getDamageSources().playerAttack(atacante), dano);
+    }
+
+    /** Clic derecho con un arma especial o un objeto de movimiento. Devuelve true si lo gestionó. */
+    public static boolean usar(ServerPlayerEntity p, Partida g) {
+        ItemStack s = p.getMainHandStack();
+        String id = id(s);
+        if (!List.of("sniper", "escopeta", "laser", "zeus", "impulso", "turbo", "planeador").contains(id)) return false;
+        var enfriamiento = p.getItemCooldownManager();
+        if (enfriamiento.isCoolingDown(s.getItem())) return true;
+        ServerWorld w = p.getServerWorld();
+        Vec3d ojo = p.getEyePos();
+        Vec3d dir = p.getRotationVec(1f);
+
+        switch (id) {
+            case "sniper" -> {
+                enfriamiento.set(s.getItem(), 45);
+                double max = largo(p, ojo, dir, 90);
+                estela(w, ojo, dir, max, ParticleTypes.CRIT, 1.5);
+                ServerPlayerEntity v = primero(p, g, ojo, dir, max, 0.1);
+                if (v != null) herir(p, v, 11f);
+                sonido(w, p, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST, 0.6f);
+            }
+            case "escopeta" -> {
+                enfriamiento.set(s.getItem(), 28);
+                Map<ServerPlayerEntity, Integer> aciertos = new HashMap<>();
+                for (int i = 0; i < 6; i++) {
+                    Vec3d d = dir.add((AZAR.nextDouble() - 0.5) * 0.25, (AZAR.nextDouble() - 0.5) * 0.25,
+                            (AZAR.nextDouble() - 0.5) * 0.25).normalize();
+                    double max = largo(p, ojo, d, 14);
+                    estela(w, ojo, d, max, ParticleTypes.SMOKE, 2);
+                    ServerPlayerEntity v = primero(p, g, ojo, d, max, 0.15);
+                    if (v != null) aciertos.merge(v, 1, Integer::sum);
+                }
+                aciertos.forEach((v, n) -> herir(p, v, 2.2f * n));
+                sonido(w, p, SoundEvents.ENTITY_FIREWORK_ROCKET_LARGE_BLAST, 0.8f);
+            }
+            case "laser" -> {
+                enfriamiento.set(s.getItem(), 7);
+                double max = largo(p, ojo, dir, 45);
+                estela(w, ojo, dir, max, ParticleTypes.END_ROD, 1.0);
+                ServerPlayerEntity v = primero(p, g, ojo, dir, max, 0.2);
+                if (v != null) herir(p, v, 3.5f);
+                sonido(w, p, SoundEvents.ENTITY_ARROW_SHOOT, 2f);
+            }
+            case "zeus" -> {
+                enfriamiento.set(s.getItem(), 110);
+                double max = largo(p, ojo, dir, 60);
+                Vec3d punto = ojo.add(dir.multiply(max));
+                LightningEntity rayo = EntityType.LIGHTNING_BOLT.create(w);
+                if (rayo != null) {
+                    rayo.setCosmetic(true);
+                    rayo.refreshPositionAfterTeleport(punto);
+                    w.spawnEntity(rayo);
+                }
+                for (ServerPlayerEntity v : g.jugadoresVivos()) {
+                    if (v == p || v.getPos().distanceTo(punto) > 3.5) continue;
+                    herir(p, v, 9f);
+                    v.addVelocity(0, 0.7, 0);
+                    v.velocityModified = true;
+                }
+            }
+            case "impulso" -> {
+                enfriamiento.set(s.getItem(), 20);
+                s.decrement(1);
+                p.setVelocity(dir.x * 1.6, dir.y * 1.0 + 0.5, dir.z * 1.6);
+                p.velocityModified = true;
+                p.fallDistance = 0;
+                w.spawnParticles(ParticleTypes.CLOUD, p.getX(), p.getY(), p.getZ(), 25, 0.4, 0.1, 0.4, 0.1);
+                for (ServerPlayerEntity v : g.jugadoresVivos()) {
+                    if (v == p || v.distanceTo(p) > 4) continue;
+                    Vec3d lejos = v.getPos().subtract(p.getPos()).normalize();
+                    v.addVelocity(lejos.x * 1.1, 0.6, lejos.z * 1.1);
+                    v.velocityModified = true;
+                }
+                sonido(w, p, SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1f);
+            }
+            case "turbo" -> {
+                enfriamiento.set(s.getItem(), 20);
+                s.decrement(1);
+                p.addStatusEffect(new StatusEffectInstance(StatusEffects.SPEED, 200, 2));
+                p.addStatusEffect(new StatusEffectInstance(StatusEffects.JUMP_BOOST, 200, 2));
+                w.spawnParticles(ParticleTypes.HAPPY_VILLAGER, p.getX(), p.getY() + 1, p.getZ(), 15, 0.4, 0.5, 0.4, 0.1);
+            }
+            default -> { // planeador
+                enfriamiento.set(s.getItem(), 20);
+                s.decrement(1);
+                p.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOW_FALLING, 280, 0));
+                p.setVelocity(dir.x * 0.6, 1.3, dir.z * 0.6);
+                p.velocityModified = true;
+                p.fallDistance = 0;
+                w.spawnParticles(ParticleTypes.CLOUD, p.getX(), p.getY(), p.getZ(), 20, 0.4, 0.1, 0.4, 0.05);
+            }
+        }
+        return true;
+    }
 
     @SuppressWarnings("unchecked")
     public static ItemStack arma(ServerWorld mundo) {
@@ -120,13 +298,15 @@ public class Armas {
     }
 
     public static ItemStack objeto() {
-        return switch (AZAR.nextInt(8)) {
+        return switch (AZAR.nextInt(12)) {
             case 0 -> new ItemStack(Items.ARROW, 8);
             case 1 -> new ItemStack(Items.COBWEB, 3);
             case 2 -> new ItemStack(Items.ENDER_PEARL, 2);
             case 3 -> new ItemStack(Items.WIND_CHARGE, 6);
             case 4 -> new ItemStack(Items.OAK_PLANKS, 24);
             case 5 -> new ItemStack(Items.SHIELD);
+            case 8, 9, 10 -> movimiento();
+            case 11 -> new ItemStack(Items.WIND_CHARGE, 8);
             case 6 -> new ItemStack(Items.WATER_BUCKET);
             default -> new ItemStack(Items.SNOWBALL, 16);
         };

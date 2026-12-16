@@ -19,19 +19,40 @@ public class Arena {
     public static final int SUELO = 64;
 
     private record Tema(String nombre, Block arriba, Block abajo, Block roca, Block muro, Block tablas,
-                        Block tronco, Block hojas, Block camino) {}
+                        Block tronco, Block hojas, Block camino, Block[] flora) {}
 
     private static final Tema[] TEMAS = {
             new Tema("Pradera Salvaje", Blocks.GRASS_BLOCK, Blocks.DIRT, Blocks.STONE, Blocks.STONE_BRICKS,
-                    Blocks.OAK_PLANKS, Blocks.OAK_LOG, Blocks.OAK_LEAVES, Blocks.DIRT_PATH),
+                    Blocks.OAK_PLANKS, Blocks.OAK_LOG, Blocks.OAK_LEAVES, Blocks.DIRT_PATH,
+                    new Block[]{Blocks.SHORT_GRASS, Blocks.SHORT_GRASS, Blocks.DANDELION, Blocks.POPPY, Blocks.CORNFLOWER}),
             new Tema("Desierto Maldito", Blocks.SAND, Blocks.SANDSTONE, Blocks.SANDSTONE, Blocks.CUT_SANDSTONE,
-                    Blocks.ACACIA_PLANKS, Blocks.ACACIA_LOG, Blocks.ACACIA_LEAVES, Blocks.SMOOTH_SANDSTONE),
+                    Blocks.ACACIA_PLANKS, Blocks.ACACIA_LOG, Blocks.ACACIA_LEAVES, Blocks.SMOOTH_SANDSTONE,
+                    new Block[]{Blocks.DEAD_BUSH, Blocks.DEAD_BUSH, Blocks.CACTUS}),
             new Tema("Cumbres Heladas", Blocks.SNOW_BLOCK, Blocks.DIRT, Blocks.PACKED_ICE, Blocks.DEEPSLATE_BRICKS,
-                    Blocks.SPRUCE_PLANKS, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, Blocks.GRAVEL),
+                    Blocks.SPRUCE_PLANKS, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, Blocks.GRAVEL,
+                    new Block[]{Blocks.SNOW, Blocks.SNOW, Blocks.SNOW}),
             new Tema("Bosque Carmesí", Blocks.CRIMSON_NYLIUM, Blocks.NETHERRACK, Blocks.BLACKSTONE,
                     Blocks.POLISHED_BLACKSTONE_BRICKS, Blocks.CRIMSON_PLANKS, Blocks.CRIMSON_STEM,
-                    Blocks.NETHER_WART_BLOCK, Blocks.SOUL_SOIL)
+                    Blocks.NETHER_WART_BLOCK, Blocks.SOUL_SOIL,
+                    new Block[]{Blocks.CRIMSON_ROOTS, Blocks.CRIMSON_ROOTS, Blocks.CRIMSON_FUNGUS}),
+            new Tema("Mesa Ardiente", Blocks.RED_SAND, Blocks.ORANGE_TERRACOTTA, Blocks.TERRACOTTA, Blocks.CUT_RED_SANDSTONE,
+                    Blocks.DARK_OAK_PLANKS, Blocks.DARK_OAK_LOG, Blocks.DARK_OAK_LEAVES, Blocks.SMOOTH_RED_SANDSTONE,
+                    new Block[]{Blocks.DEAD_BUSH, Blocks.DEAD_BUSH, Blocks.CACTUS}),
+            new Tema("Jardín de Cerezos", Blocks.GRASS_BLOCK, Blocks.DIRT, Blocks.TUFF, Blocks.QUARTZ_BRICKS,
+                    Blocks.CHERRY_PLANKS, Blocks.CHERRY_LOG, Blocks.CHERRY_LEAVES, Blocks.DIRT_PATH,
+                    new Block[]{Blocks.PINK_TULIP, Blocks.ALLIUM, Blocks.SHORT_GRASS, Blocks.SHORT_GRASS})
     };
+
+    public static final int TOTAL_TEMAS = TEMAS.length;
+
+    /** Tema que saldría con esta semilla (para anunciar el siguiente mapa sin construirlo). */
+    public static int indiceTema(long semilla) {
+        return new Random(semilla).nextInt(TEMAS.length);
+    }
+
+    public static String nombreTema(long semilla) {
+        return TEMAS[indiceTema(semilla)].nombre();
+    }
 
     public final int radio;
     public final long semilla;
@@ -44,6 +65,7 @@ public class Arena {
     private final Random azar;
     private final double fase1, fase2;
     private final List<int[]> planos = new ArrayList<>(); // x, z, radio plano
+    private final List<int[]> charcos = new ArrayList<>(); // x, z
 
     public Arena(int radio, long semilla) {
         this.radio = radio;
@@ -56,32 +78,40 @@ public class Arena {
 
         planos.add(new int[]{0, 0, 13});
         double giro = azar.nextDouble() * Math.PI;
-        for (int i = 0; i < 8; i++) {
-            double a = giro + i * Math.PI / 4;
-            planos.add(new int[]{(int) (Math.cos(a) * radio * 0.58), (int) (Math.sin(a) * radio * 0.58), 7});
+        for (int i = 0; i < 9; i++) {
+            double a = giro + i * Math.PI * 2 / 9;
+            planos.add(new int[]{(int) (Math.cos(a) * radio * 0.62), (int) (Math.sin(a) * radio * 0.62), 7});
         }
 
         terreno();
         for (int i = 1; i < planos.size(); i++) camino(planos.get(i)[0], planos.get(i)[1]);
         coliseo();
-        int inicio = azar.nextInt(6);
+        List<Integer> tipos = new ArrayList<>(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9));
+        java.util.Collections.shuffle(tipos, azar);
         for (int i = 1; i < planos.size(); i++) {
             int x = planos.get(i)[0], z = planos.get(i)[1];
-            switch ((inicio + i) % 6) {
+            switch (tipos.get(i - 1)) {
                 case 0 -> torre(x, z);
                 case 1 -> casa(x, z);
                 case 2 -> ruinas(x, z);
                 case 3 -> piramide(x, z);
                 case 4 -> campamento(x, z);
-                default -> puente(x, z);
+                case 5 -> puente(x, z);
+                case 6 -> molino(x, z);
+                case 7 -> fortin(x, z);
+                case 8 -> crater(x, z);
+                default -> arbolGigante(x, z);
             }
         }
+        charcos();
         decoracion();
+        flora();
         muralla();
     }
 
     public int altura(int x, int z) {
-        double h = 2.5 * Math.sin(x / 9.0 + fase1) * Math.cos(z / 11.0 + fase2) + 1.5 * Math.sin((x + z) / 6.0 + fase2);
+        double h = 2.5 * Math.sin(x / 9.0 + fase1) * Math.cos(z / 11.0 + fase2) + 1.5 * Math.sin((x + z) / 6.0 + fase2)
+                + 0.9 * Math.sin(x / 3.3 + fase1 * 2) * Math.sin(z / 3.7 + fase2 * 2);
         double factor = 1;
         for (int[] p : planos) {
             double d = Math.hypot(x - p[0], z - p[1]);
@@ -105,7 +135,7 @@ public class Arena {
                 double d = Math.hypot(x, z);
                 if (d > radio) continue;
                 int h = altura(x, z);
-                int fondo = SUELO - 3 - (int) ((1 - d / radio) * 6) - azar.nextInt(2);
+                int fondo = SUELO - 9 - (int) ((1 - d / radio) * 6) - azar.nextInt(2);
                 for (int y = fondo; y <= h; y++) {
                     poner(x, y, z, y == h ? tema.arriba() : y > h - 3 ? tema.abajo() : tema.roca());
                 }
@@ -253,8 +283,162 @@ public class Arena {
         cofre(cx, SUELO + 7, cz, false);
     }
 
+
+    // ---------------- Estructuras nuevas ----------------
+
+    private void molino(int cx, int cz) {
+        for (int y = 1; y <= 8; y++)
+            for (int x = -3; x <= 3; x++)
+                for (int z = -3; z <= 3; z++) {
+                    int d = x * x + z * z;
+                    if (d > 10 || d <= 5) continue;
+                    if (y <= 2 && x == 0 && z == -3) continue; // puerta
+                    poner(cx + x, SUELO + y, cz + z, y == 4 && (x + z) % 2 == 0 ? Blocks.GLASS : tema.muro());
+                }
+        for (int x = -3; x <= 3; x++)
+            for (int z = -3; z <= 3; z++)
+                if (x * x + z * z <= 10 && !(x == 0 && z == 2)) poner(cx + x, SUELO + 5, cz + z, tema.tablas());
+        for (int capa = 0; capa < 3; capa++)
+            for (int x = -3 + capa; x <= 3 - capa; x++)
+                for (int z = -3 + capa; z <= 3 - capa; z++)
+                    if (x * x + z * z <= 10) poner(cx + x, SUELO + 9 + capa, cz + z, tema.tablas());
+        for (int y = 1; y <= 6; y++)
+            bloques.put(new BlockPos(cx, SUELO + y, cz + 2),
+                    Blocks.LADDER.getDefaultState().with(LadderBlock.FACING, Direction.NORTH));
+        for (int i = -4; i <= 4; i++) {
+            poner(cx + i, SUELO + 7, cz + 4, Blocks.OAK_FENCE);
+            poner(cx, SUELO + 7 + i, cz + 4, Blocks.OAK_FENCE);
+        }
+        for (int i = 1; i <= 4; i++) {
+            poner(cx + i, SUELO + 8, cz + 4, Blocks.WHITE_WOOL);
+            poner(cx - i, SUELO + 6, cz + 4, Blocks.WHITE_WOOL);
+            poner(cx + 1, SUELO + 7 + i, cz + 4, Blocks.WHITE_WOOL);
+            poner(cx - 1, SUELO + 7 - i, cz + 4, Blocks.WHITE_WOOL);
+        }
+        cofre(cx + 1, SUELO + 1, cz, false);
+        cofre(cx - 1, SUELO + 6, cz - 1, false);
+    }
+
+    private void fortin(int cx, int cz) {
+        for (int x = -5; x <= 5; x++)
+            for (int z = -5; z <= 5; z++) {
+                if (Math.abs(x) != 5 && Math.abs(z) != 5) continue;
+                for (int y = 1; y <= 4; y++) {
+                    if (z == 5 && Math.abs(x) <= 1 && y <= 3) continue; // puerta
+                    boolean tronera = y == 3 && (x + z) % 3 == 0;
+                    poner(cx + x, SUELO + y, cz + z, tronera ? Blocks.IRON_BARS : tema.muro());
+                }
+                if (((x + z) & 1) == 0) poner(cx + x, SUELO + 5, cz + z, tema.muro());
+            }
+        for (int sx : new int[]{-5, 5})
+            for (int sz : new int[]{-5, 5}) {
+                for (int y = 5; y <= 7; y++) poner(cx + sx, SUELO + y, cz + sz, tema.muro());
+                poner(cx + sx, SUELO + 8, cz + sz, Blocks.LANTERN);
+            }
+        poner(cx - 3, SUELO + 1, cz + 3, Blocks.HAY_BLOCK);
+        poner(cx + 3, SUELO + 1, cz + 3, Blocks.BARREL);
+        poner(cx, SUELO + 1, cz, Blocks.CAMPFIRE);
+        cofre(cx - 4, SUELO + 1, cz - 4, false);
+        cofre(cx + 4, SUELO + 1, cz - 4, false);
+        cofre(cx, SUELO + 1, cz - 4, false);
+    }
+
+    private void crater(int cx, int cz) {
+        for (int x = -6; x <= 6; x++)
+            for (int z = -6; z <= 6; z++) {
+                double d = Math.hypot(x, z);
+                if (d <= 4) {
+                    for (int y = SUELO - 3; y <= SUELO + 3; y++) bloques.put(new BlockPos(cx + x, y, cz + z), Blocks.AIR.getDefaultState());
+                    poner(cx + x, SUELO - 4, cz + z, azar.nextInt(4) == 0 ? Blocks.MAGMA_BLOCK : Blocks.BLACKSTONE);
+                } else if (d <= 5.6) {
+                    for (int h = 1; h <= 1 + azar.nextInt(2); h++) poner(cx + x, SUELO + h, cz + z, tema.roca());
+                }
+            }
+        for (int y = SUELO - 3; y <= SUELO; y++)
+            bloques.put(new BlockPos(cx + 4, y, cz), Blocks.LADDER.getDefaultState().with(LadderBlock.FACING, Direction.WEST));
+        poner(cx - 2, SUELO - 3, cz + 2, Blocks.TNT);
+        poner(cx + 1, SUELO - 3, cz - 2, Blocks.TNT);
+        cofre(cx, SUELO - 3, cz, false);
+        cofre(cx - 1, SUELO - 3, cz, false);
+    }
+
+    private void arbolGigante(int cx, int cz) {
+        BlockState hojas = tema.hojas().getDefaultState();
+        if (hojas.contains(LeavesBlock.PERSISTENT)) hojas = hojas.with(LeavesBlock.PERSISTENT, true);
+        for (int dx = -6; dx <= 6; dx++)
+            for (int dy = -4; dy <= 4; dy++)
+                for (int dz = -6; dz <= 6; dz++)
+                    if (dx * dx + dy * dy * 2 + dz * dz <= 30 + azar.nextInt(6))
+                        bloques.put(new BlockPos(cx + dx, SUELO + 17 + dy, cz + dz), hojas);
+        for (int y = 1; y <= 18; y++)
+            for (int x = 0; x <= 1; x++)
+                for (int z = 0; z <= 1; z++) poner(cx + x, SUELO + y, cz + z, tema.tronco());
+        for (int x = -3; x <= 4; x++)
+            for (int z = -3; z <= 4; z++) {
+                boolean tronco = x >= 0 && x <= 1 && z >= 0 && z <= 1;
+                boolean agujero = x == 0 && z == 2;
+                if (!tronco && !agujero) poner(cx + x, SUELO + 12, cz + z, tema.tablas());
+            }
+        for (int y = 1; y <= 12; y++)
+            bloques.put(new BlockPos(cx, SUELO + y, cz + 2), Blocks.LADDER.getDefaultState().with(LadderBlock.FACING, Direction.SOUTH));
+        cofre(cx - 2, SUELO + 13, cz - 2, false);
+        cofre(cx + 3, SUELO + 13, cz + 3, false);
+        poner(cx + 3, SUELO + 13, cz - 2, Blocks.LANTERN);
+    }
+
+    // ---------------- Charcos y flora ----------------
+
+    private boolean despejado(int x, int z, int margen) {
+        for (int[] p : planos) if (Math.hypot(x - p[0], z - p[1]) < p[2] + margen + 2) return false;
+        for (int i = 1; i < planos.size(); i++) {
+            double tx = planos.get(i)[0], tz = planos.get(i)[1];
+            double t = Math.max(0, Math.min(1, (x * tx + z * tz) / (tx * tx + tz * tz)));
+            if (Math.hypot(x - t * tx, z - t * tz) < margen) return false;
+        }
+        for (int[] c : charcos) if (Math.hypot(x - c[0], z - c[1]) < 14) return false;
+        return Math.hypot(x, z) < radio * 0.7;
+    }
+
+    private void charcos() {
+        int cuantos = 2 + radio / 30;
+        for (int intento = 0; intento < 80 && charcos.size() < cuantos; intento++) {
+            double a = azar.nextDouble() * Math.PI * 2, d = radio * (0.28 + azar.nextDouble() * 0.38);
+            int x = (int) (Math.cos(a) * d), z = (int) (Math.sin(a) * d);
+            if (!despejado(x, z, 8)) continue;
+            charcos.add(new int[]{x, z});
+            int r = 3 + azar.nextInt(2);
+            int hmin = 999;
+            for (int dx = -r - 2; dx <= r + 2; dx++)
+                for (int dz = -r - 2; dz <= r + 2; dz++) hmin = Math.min(hmin, altura(x + dx, z + dz));
+            for (int dx = -r; dx <= r; dx++)
+                for (int dz = -r; dz <= r; dz++) {
+                    double dd = Math.hypot(dx, dz);
+                    if (dd > r) continue;
+                    int h = altura(x + dx, z + dz);
+                    for (int y = hmin; y <= h + 1; y++) bloques.put(new BlockPos(x + dx, y, z + dz), Blocks.AIR.getDefaultState());
+                    poner(x + dx, hmin - 2, z + dz, Blocks.CLAY);
+                    poner(x + dx, hmin - 1, z + dz, Blocks.WATER);
+                    if (dd < r - 0.5 && azar.nextInt(5) == 0) poner(x + dx, hmin, z + dz, Blocks.LILY_PAD);
+                }
+        }
+    }
+
+    private void flora() {
+        int cantidad = radio * radio / 3;
+        for (int i = 0; i < cantidad; i++) {
+            int x = azar.nextInt(radio * 2) - radio, z = azar.nextInt(radio * 2) - radio;
+            if (Math.hypot(x, z) > radio - 2) continue;
+            int y = altura(x, z);
+            BlockPos suelo = new BlockPos(x, y, z), arriba = suelo.up();
+            BlockState base = bloques.get(suelo);
+            if (base == null || !base.isOf(tema.arriba()) || bloques.containsKey(arriba)) continue;
+            bloques.put(arriba, tema.flora()[azar.nextInt(tema.flora().length)].getDefaultState());
+        }
+    }
+
     private boolean libre(int x, int z) {
         for (int[] p : planos) if (Math.hypot(x - p[0], z - p[1]) < p[2] + 3) return false;
+        for (int[] c : charcos) if (Math.hypot(x - c[0], z - c[1]) < 9) return false;
         double d = Math.hypot(x, z);
         return d < radio - 4 && Math.abs(d - radio * 0.82) > 4; // no tapar los puntos de aparición
     }
@@ -300,7 +484,7 @@ public class Arena {
         for (int i = 0; i < puntos; i++) {
             double a = i * 2 * Math.PI / puntos;
             int x = (int) Math.round(Math.cos(a) * r), z = (int) Math.round(Math.sin(a) * r);
-            for (int y = SUELO - 3; y <= SUELO + 2; y++) poner(x, y, z, tema.muro());
+            for (int y = SUELO - 9; y <= SUELO + 2; y++) poner(x, y, z, tema.muro());
             for (int y = SUELO + 4; y <= SUELO + 45; y++) poner(x, y, z, Blocks.BARRIER);
             poner(x, SUELO + 3, z, Math.floorMod(x + z, 9) == 0 ? Blocks.SEA_LANTERN : Blocks.BARRIER);
         }

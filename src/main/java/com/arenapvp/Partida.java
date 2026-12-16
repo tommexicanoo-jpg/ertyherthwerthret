@@ -72,7 +72,12 @@ public class Partida {
 
     private final ServerBossBar barra = new ServerBossBar(Text.literal("Arena"), BossBar.Color.RED, BossBar.Style.NOTCHED_10);
     private final ServerBossBar barraEvento = new ServerBossBar(Text.literal("Evento"), BossBar.Color.PURPLE, BossBar.Style.PROGRESS);
-    private ScoreboardObjective tabla, tablaAnterior;
+    private ScoreboardObjective tabla, tablaAnterior, tablaLobby, tablaAnteriorLobby;
+
+    public static final int LOBBY_Y = 200;
+    public Estadisticas stats;
+    private long proxSemilla;
+    private int temaActual = -1;
 
     public Partida(MinecraftServer server) {
         this.server = server;
@@ -86,6 +91,18 @@ public class Partida {
         } catch (IOException e) {
             e.printStackTrace();
         }
+        stats = new Estadisticas(server);
+        if (arena != null) temaActual = Arena.indiceTema(arena.semilla);
+        elegirProxima();
+        construirLobby();
+    }
+
+    private void elegirProxima() {
+        long semilla;
+        do {
+            semilla = azar.nextLong();
+        } while (Arena.TOTAL_TEMAS > 1 && Arena.indiceTema(semilla) == temaActual);
+        proxSemilla = semilla;
     }
 
     public ServerWorld mundo() {
@@ -97,7 +114,9 @@ public class Partida {
     public String generar(int radio) {
         if (mundo() == null) return "No existe la dimensión de la arena. Revisa que el mod cargó bien.";
         if (estado != Estado.VACIA) return "Ya hay una arena (estado: " + estado + "). Usa /arena borrar primero.";
-        arena = new Arena(radio, azar.nextLong());
+        arena = new Arena(radio, proxSemilla);
+        temaActual = Arena.indiceTema(proxSemilla);
+        elegirProxima();
         construccion = arena.bloques.entrySet().iterator();
         estado = Estado.GENERANDO;
         try {
@@ -112,14 +131,43 @@ public class Partida {
     }
 
     public void unirse(ServerPlayerEntity p) {
+        if (participa(p)) return;
         inscritos.add(p.getUuid());
         anunciar("§a" + p.getName().getString() + " §fse apuntó a la arena (§e" + inscritos.size() + "§f)");
+        if (!estaEnLobby(p) && !(estado == Estado.CUENTA || estado == Estado.PELEA)) irAlLobby(p);
+    }
+
+    public void lobby(ServerPlayerEntity p) {
+        if (participa(p)) {
+            p.sendMessage(Text.literal("§6[Arena] §fEstás en plena pelea."), false);
+            return;
+        }
+        irAlLobby(p);
     }
 
     public void salir(ServerPlayerEntity p) {
         inscritos.remove(p.getUuid());
-        if (participa(p)) eliminar(p, null);
-        p.sendMessage(Text.literal("§6[Arena] §fSaliste de la lista."), false);
+        if (participa(p)) {
+            eliminar(p, null);
+            p.sendMessage(Text.literal("§6[Arena] §fSaliste de la pelea. Usa /arena salir otra vez para volver a tu mundo."), false);
+            return;
+        }
+        peleadores.remove(p.getUuid());
+        Eventos.restaurarAtributos(p);
+        Respaldo.restaurar(p);
+        p.sendMessage(Text.literal("§6[Arena] §fVolviste a tu mundo."), false);
+    }
+
+    public List<String> ranking() {
+        List<String> l = new ArrayList<>();
+        l.add("§6§lRANKING §7(jugadores activos)");
+        int i = 1;
+        for (ServerPlayerEntity p : stats.ordenar(server.getPlayerManager().getPlayerList())) {
+            Estadisticas.Reg r = stats.de(p);
+            l.add("§f" + i++ + ". §a" + r.nombre + " §e" + r.victorias + " victorias §c" + r.bajas + " bajas");
+            if (i > 10) break;
+        }
+        return l;
     }
 
     public String iniciar() {
@@ -144,6 +192,7 @@ public class Partida {
             p.clearStatusEffects();
             p.changeGameMode(GameMode.ADVENTURE);
             Eventos.restaurarAtributos(p);
+            congelar(p, true);
             p.setHealth(p.getMaxHealth());
             p.getHungerManager().setFoodLevel(20);
             double a = 2 * Math.PI * i++ / lista.size();
@@ -154,6 +203,7 @@ public class Partida {
             peleadores.add(p.getUuid());
         }
         iniciales = vivos.size();
+        quitarTablaLobby();
         zona = arena.radio;
         ticks = 0;
         estado = Estado.CUENTA;
@@ -194,6 +244,12 @@ public class Partida {
             case BORRANDO -> limpiar();
             default -> {}
         }
+        if (ticks % SEG == 0 && mundo() != null) {
+            for (ServerPlayerEntity p : mundo().getPlayers())
+                if (p.getY() < 20 && !vivos.contains(p.getUuid()))
+                    p.teleport(mundo(), 0.5, LOBBY_Y + 1, 6.5, 180, 0);
+            actualizarLobby();
+        }
     }
 
     private void construir() {
@@ -214,6 +270,8 @@ public class Partida {
     private void cuentaAtras() {
         // Congelados en su sitio mientras cuenta
         for (ServerPlayerEntity p : conectados()) {
+            congelar(p, true);
+            p.setSprinting(false);
             p.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 10, 10, false, false));
             p.addStatusEffect(new StatusEffectInstance(StatusEffects.RESISTANCE, 10, 4, false, false));
         }
@@ -228,6 +286,7 @@ public class Partida {
         ticks = 0;
         proximoEvento = 20 * SEG;
         for (ServerPlayerEntity p : conectados()) {
+            congelar(p, false);
             p.changeGameMode(GameMode.SURVIVAL);
             equipar(p);
             p.addStatusEffect(new StatusEffectInstance(StatusEffects.RESISTANCE, 12 * SEG, 4));
@@ -245,6 +304,19 @@ public class Partida {
         p.getInventory().insertStack(new ItemStack(Items.COOKED_BEEF, 8));
         p.getInventory().insertStack(new ItemStack(Items.OAK_PLANKS, 32));
         p.getInventory().insertStack(new ItemStack(Items.ARROW, 16));
+        p.getInventory().insertStack(Armas.movimiento());
+    }
+
+    /** Durante la cuenta atrás nadie camina ni salta. */
+    private void congelar(ServerPlayerEntity p, boolean si) {
+        var velocidad = p.getAttributeInstance(EntityAttributes.GENERIC_MOVEMENT_SPEED);
+        var salto = p.getAttributeInstance(EntityAttributes.GENERIC_JUMP_STRENGTH);
+        if (si) {
+            if (velocidad != null) velocidad.setBaseValue(0);
+            if (salto != null) salto.setBaseValue(0);
+        } else {
+            Eventos.restaurarAtributos(p);
+        }
     }
 
     private void pelea() {
@@ -365,6 +437,9 @@ public class Partida {
         estado = Estado.FINAL;
         ticks = 0;
         quitarEventos();
+        for (ServerPlayerEntity p : conectados()) stats.de(p).bajas += bajas.getOrDefault(p.getUuid(), 0);
+        if (ganador != null) stats.de(ganador).victorias++;
+        stats.guardar();
         String nombre = ganador == null ? "Nadie" : ganador.getName().getString();
         titulo(server.getPlayerManager().getPlayerList(), "§6§l🏆 " + nombre,
                 ganador == null ? "§7Empate" : "§egana con " + bajas.getOrDefault(ganador.getUuid(), 0) + " bajas");
@@ -384,7 +459,7 @@ public class Partida {
             if (quedan <= 5 && quedan > 0) sonar(SoundEvents.BLOCK_NOTE_BLOCK_PLING.value(), 1f);
         }
         if (ticks >= 30 * SEG) {
-            devolverATodos();
+            todosAlLobby();
             empezarBorrado();
         }
     }
@@ -403,6 +478,15 @@ public class Partida {
         quitarInterfaz();
     }
 
+    private void todosAlLobby() {
+        quitarEventos();
+        quitarInterfaz();
+        for (ServerPlayerEntity p : conectados()) irAlLobby(p);
+        peleadores.clear();
+        vivos.clear();
+        inscritos.clear();
+    }
+
     private void quitarEventos() {
         for (Activo a : activos) a.evento().terminar().accept(this);
         activos.clear();
@@ -410,9 +494,8 @@ public class Partida {
 
     private void empezarBorrado() {
         // Sacar a cualquiera que siga dentro (espectadores, curiosos)
-        BlockPos spawn = server.getOverworld().getSpawnPos();
         for (ServerPlayerEntity p : new ArrayList<>(mundo().getPlayers()))
-            p.teleport(server.getOverworld(), spawn.getX() + 0.5, spawn.getY() + 1, spawn.getZ() + 0.5, 0, 0);
+            if (p.getY() < LOBBY_Y - 50) irAlLobby(p);
         limpiarEntidades();
         bx = -arena.radio - 3;
         bz = -arena.radio - 3;
@@ -453,7 +536,7 @@ public class Partida {
         } catch (IOException e) {
             e.printStackTrace();
         }
-        anunciar("§aArena borrada. §fUsa §e/arena generar §fpara crear una nueva.");
+        anunciar("§aArena borrada. §fSiguiente mapa: §e" + Arena.nombreTema(proxSemilla) + " §7· /arena generar");
     }
 
     private void limpiarEntidades() {
@@ -480,7 +563,10 @@ public class Partida {
     // ---------------- Conexiones ----------------
 
     public void alEntrar(ServerPlayerEntity p) {
-        if (!vivos.contains(p.getUuid())) Respaldo.restaurar(p);
+        if (!vivos.contains(p.getUuid())) {
+            Eventos.restaurarAtributos(p);
+            Respaldo.restaurar(p);
+        }
     }
 
     public void alSalir(ServerPlayerEntity p) {
@@ -502,8 +588,130 @@ public class Partida {
     }
 
     public void apagar() {
+        quitarTablaLobby();
         if (estado == Estado.CUENTA || estado == Estado.PELEA || estado == Estado.FINAL) devolverATodos();
         quitarInterfaz();
+    }
+
+
+    // ---------------- Lobby ----------------
+
+    public boolean estaEnLobby(ServerPlayerEntity p) {
+        return mundo() != null && p.getServerWorld() == mundo() && p.getY() >= LOBBY_Y - 50;
+    }
+
+    public void irAlLobby(ServerPlayerEntity p) {
+        if (mundo() == null) return;
+        construirLobby();
+        if (!Respaldo.guardar(p)) return;
+        p.stopRiding();
+        p.closeHandledScreen();
+        p.getInventory().clear();
+        p.clearStatusEffects();
+        p.extinguish();
+        p.fallDistance = 0;
+        Eventos.restaurarAtributos(p);
+        p.changeGameMode(GameMode.ADVENTURE);
+        p.setHealth(p.getMaxHealth());
+        p.getHungerManager().setFoodLevel(20);
+        double a = azar.nextDouble() * Math.PI * 2, r = 5 + azar.nextInt(5);
+        double x = Math.cos(a) * r, z = Math.sin(a) * r;
+        p.teleport(mundo(), x + 0.5, LOBBY_Y + 1, z + 0.5, (float) Math.toDegrees(Math.atan2(x, -z)), 0);
+        p.sendMessage(Text.literal("§6[Arena] §fEstás en el lobby. §7/arena salir §fpara volver a tu mundo."), false);
+    }
+
+    private void construirLobby() {
+        ServerWorld w = mundo();
+        if (w == null) return;
+        BlockPos marca = new BlockPos(0, LOBBY_Y - 2, 0);
+        if (w.getBlockState(marca).isOf(Blocks.SEA_LANTERN)) return;
+        final int R = 15;
+        for (int x = -R; x <= R; x++)
+            for (int z = -R; z <= R; z++) {
+                double d = Math.hypot(x, z);
+                if (d > R) continue;
+                Block piso;
+                if (d <= 3.5) piso = Blocks.GOLD_BLOCK;
+                else if (d <= 8) piso = ((x + z) & 1) == 0 ? Blocks.WHITE_CONCRETE : Blocks.LIGHT_GRAY_CONCRETE;
+                else if (d <= 13) piso = ((x + z) & 1) == 0 ? Blocks.POLISHED_BLACKSTONE : Blocks.POLISHED_DEEPSLATE;
+                else piso = (x + z) % 3 == 0 ? Blocks.SEA_LANTERN : Blocks.QUARTZ_BLOCK;
+                w.setBlockState(new BlockPos(x, LOBBY_Y, z), piso.getDefaultState(), FLAGS);
+                w.setBlockState(new BlockPos(x, LOBBY_Y - 1, z), Blocks.DEEPSLATE_TILES.getDefaultState(), FLAGS);
+                if (d > R - 1) for (int y = 1; y <= 12; y++)
+                    w.setBlockState(new BlockPos(x, LOBBY_Y + y, z), Blocks.BARRIER.getDefaultState(), FLAGS);
+            }
+        for (int x = -1; x <= 1; x++)
+            for (int z = -1; z <= 1; z++)
+                w.setBlockState(new BlockPos(x, LOBBY_Y - 1, z), Blocks.IRON_BLOCK.getDefaultState(), FLAGS);
+        w.setBlockState(new BlockPos(0, LOBBY_Y, 0), Blocks.BEACON.getDefaultState(), FLAGS);
+        w.setBlockState(marca, Blocks.SEA_LANTERN.getDefaultState(), FLAGS);
+        for (int sx : new int[]{-8, 8})
+            for (int sz : new int[]{-8, 8}) {
+                for (int y = 1; y <= 5; y++)
+                    w.setBlockState(new BlockPos(sx, LOBBY_Y + y, sz), Blocks.QUARTZ_PILLAR.getDefaultState(), FLAGS);
+                w.setBlockState(new BlockPos(sx, LOBBY_Y + 6, sz), Blocks.SEA_LANTERN.getDefaultState(), FLAGS);
+            }
+    }
+
+    private void lineaLobby(int orden, String texto) {
+        ScoreAccess s = server.getScoreboard().getOrCreateScore(ScoreHolder.fromName("arena_lb" + orden), tablaLobby);
+        s.setScore(orden);
+        s.setDisplayText(Text.literal(texto));
+        s.setNumberFormat(BlankNumberFormat.INSTANCE);
+    }
+
+    private void quitarTablaLobby() {
+        if (tablaLobby == null) return;
+        server.getScoreboard().removeObjective(tablaLobby);
+        if (tablaAnteriorLobby != null)
+            server.getScoreboard().setObjectiveSlot(ScoreboardDisplaySlot.SIDEBAR, tablaAnteriorLobby);
+        tablaLobby = null;
+    }
+
+    private void actualizarLobby() {
+        boolean fueraDePelea = estado == Estado.VACIA || estado == Estado.GENERANDO
+                || estado == Estado.LISTA || estado == Estado.BORRANDO;
+        int enLobby = 0;
+        if (fueraDePelea)
+            for (ServerPlayerEntity p : mundo().getPlayers()) if (p.getY() >= LOBBY_Y - 50) enLobby++;
+        if (enLobby == 0) {
+            quitarTablaLobby();
+            return;
+        }
+        var marcador = server.getScoreboard();
+        if (tablaLobby == null) {
+            var vieja = marcador.getNullableObjective("arenapvp_lobby");
+            if (vieja != null) marcador.removeObjective(vieja);
+            tablaAnteriorLobby = marcador.getObjectiveForSlot(ScoreboardDisplaySlot.SIDEBAR);
+            tablaLobby = marcador.addObjective("arenapvp_lobby", ScoreboardCriterion.DUMMY,
+                    Text.literal("§b§l✦ ARENA CAOS ✦"), ScoreboardCriterion.RenderType.INTEGER, false, null);
+            marcador.setObjectiveSlot(ScoreboardDisplaySlot.SIDEBAR, tablaLobby);
+        }
+        boolean hayArena = arena != null && (estado == Estado.LISTA || estado == Estado.GENERANDO);
+        String siguiente = hayArena ? arena.nombre : Arena.nombreTema(proxSemilla);
+        String situacion = switch (estado) {
+            case GENERANDO -> "§6Construyendo...";
+            case LISTA -> "§aLista · /arena iniciar";
+            case BORRANDO -> "§7Limpiando arena...";
+            default -> "§7Esperando · /arena generar";
+        };
+        lineaLobby(13, "§e§lSIGUIENTE MAPA");
+        lineaLobby(12, "§f" + siguiente);
+        lineaLobby(11, " ");
+        lineaLobby(10, situacion);
+        lineaLobby(9, "  ");
+        lineaLobby(8, "§6§lRANKING");
+        List<ServerPlayerEntity> top = stats.ordenar(server.getPlayerManager().getPlayerList());
+        for (int i = 0; i < 5; i++) {
+            if (i < top.size()) {
+                Estadisticas.Reg r = stats.de(top.get(i));
+                lineaLobby(7 - i, "§f" + (i + 1) + ". §a" + r.nombre + " §e" + r.victorias + "★ §c" + r.bajas + "☠");
+            } else {
+                lineaLobby(7 - i, " ".repeat(i + 3));
+            }
+        }
+        lineaLobby(2, "   ");
+        lineaLobby(1, "§7En el lobby: §f" + enLobby);
     }
 
     // ---------------- Interfaz ----------------
