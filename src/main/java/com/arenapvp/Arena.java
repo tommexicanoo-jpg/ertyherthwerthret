@@ -75,6 +75,10 @@ public class Arena {
     public final int radio;
     public final long semilla;
     public final String nombre;
+    public final boolean islas;
+    public final List<int[]> spawns = new ArrayList<>(); // x, y, z (solo modo islas)
+    public final List<BlockPos> cofresBoveda = new ArrayList<>();
+    private boolean bovedaPendiente;
     public final Map<BlockPos, BlockState> bloques = new LinkedHashMap<>();
     public final List<BlockPos> cofres = new ArrayList<>();
     public final List<BlockPos> cofresCentro = new ArrayList<>();
@@ -86,13 +90,22 @@ public class Arena {
     private final List<int[]> charcos = new ArrayList<>(); // x, z
 
     public Arena(int radio, long semilla) {
+        this(radio, semilla, false);
+    }
+
+    public Arena(int radio, long semilla, boolean islas) {
+        this.islas = islas;
         this.radio = radio;
         this.semilla = semilla;
         this.azar = new Random(semilla);
         this.tema = TEMAS[azar.nextInt(TEMAS.length)];
-        this.nombre = tema.nombre();
+        this.nombre = (islas ? "Islas PvP · " : "") + tema.nombre();
         this.fase1 = azar.nextDouble() * 10;
         this.fase2 = azar.nextDouble() * 10;
+        if (islas) {
+            construirIslas();
+            return;
+        }
 
         planos.add(new int[]{0, 0, 13});
         double giro = azar.nextDouble() * Math.PI;
@@ -108,6 +121,7 @@ public class Arena {
         java.util.Collections.shuffle(tipos, azar);
         for (int i = 1; i < planos.size(); i++) {
             int x = planos.get(i)[0], z = planos.get(i)[1];
+            bovedaPendiente = i % 3 != 0; // 6 de las 9 estructuras tienen un cofre de bóveda
             switch (tipos.get(i - 1)) {
                 case 0 -> torre(x, z);
                 case 1 -> casa(x, z);
@@ -121,6 +135,7 @@ public class Arena {
                 default -> arbolGigante(x, z);
             }
         }
+        bovedaPendiente = false;
         charcos();
         decoracion();
         flora();
@@ -145,7 +160,12 @@ public class Arena {
 
     private void cofre(int x, int y, int z, boolean centro) {
         poner(x, y, z, Blocks.CHEST);
-        (centro ? cofresCentro : cofres).add(new BlockPos(x, y, z));
+        BlockPos pos = new BlockPos(x, y, z);
+        if (centro) cofresCentro.add(pos);
+        else if (bovedaPendiente) {
+            cofresBoveda.add(pos);
+            bovedaPendiente = false;
+        } else cofres.add(pos);
     }
 
     private void terreno() {
@@ -403,6 +423,78 @@ public class Arena {
         cofre(cx - 2, SUELO + 13, cz - 2, false);
         cofre(cx + 3, SUELO + 13, cz + 3, false);
         poner(cx + 3, SUELO + 13, cz - 2, Blocks.LANTERN);
+    }
+
+
+    // ---------------- Modo islas (estilo SkyWars) ----------------
+
+    /** Isla redonda con base cónica. Devuelve la altura de la superficie. */
+    private int isla(int cx, int cz, int r, int y) {
+        for (int dx = -r; dx <= r; dx++)
+            for (int dz = -r; dz <= r; dz++) {
+                double d = Math.hypot(dx, dz);
+                if (d > r + 0.3) continue;
+                poner(cx + dx, y, cz + dz, tema.arriba());
+                poner(cx + dx, y - 1, cz + dz, tema.abajo());
+                poner(cx + dx, y - 2, cz + dz, tema.abajo());
+                int hondo = (int) ((r - d) * 1.3) + 1;
+                for (int k = 3; k <= 2 + hondo; k++) poner(cx + dx, y - k, cz + dz, tema.roca());
+                if (azar.nextInt(9) == 0 && d < r - 1)
+                    bloques.putIfAbsent(new BlockPos(cx + dx, y + 1, cz + dz),
+                            tema.flora()[azar.nextInt(tema.flora().length)].getDefaultState());
+            }
+        return y;
+    }
+
+    private void arbolito(int x, int y, int z) {
+        BlockState hojas = tema.hojas().getDefaultState();
+        if (hojas.contains(LeavesBlock.PERSISTENT)) hojas = hojas.with(LeavesBlock.PERSISTENT, true);
+        for (int dx = -2; dx <= 2; dx++)
+            for (int dy = -1; dy <= 2; dy++)
+                for (int dz = -2; dz <= 2; dz++)
+                    if (dx * dx + dy * dy * 2 + dz * dz <= 5) bloques.put(new BlockPos(x + dx, y + 5 + dy, z + dz), hojas);
+        for (int h = 1; h <= 5; h++) poner(x, y + h, z, tema.tronco());
+    }
+
+    private void construirIslas() {
+        int n = radio >= 100 ? 16 : 12;
+        double giro = azar.nextDouble() * Math.PI;
+        // Islas de salida: una por jugador, con dos cofres
+        for (int i = 0; i < n; i++) {
+            double a = giro + i * Math.PI * 2 / n;
+            int cx = (int) (Math.cos(a) * radio * 0.72), cz = (int) (Math.sin(a) * radio * 0.72);
+            int y = SUELO + (i % 3) * 2;
+            isla(cx, cz, 5, y);
+            spawns.add(new int[]{cx, y + 1, cz});
+            int lx = (int) Math.round(Math.cos(a)), lz = (int) Math.round(Math.sin(a));
+            arbolito(cx + lx * 3, y, cz + lz * 3);
+            cofre(cx - lx * 3 - lz * 2, y + 1, cz - lz * 3 + lx * 2, false);
+            cofre(cx - lx * 3 + lz * 2, y + 1, cz - lz * 3 - lx * 2, false);
+            poner(cx, y, cz, Blocks.GOLD_BLOCK);
+        }
+        // Islas intermedias: cofres buenos repartidos, no solo en el centro
+        int m = 6;
+        for (int i = 0; i < m; i++) {
+            double a = giro + Math.PI / n + i * Math.PI * 2 / m;
+            int cx = (int) (Math.cos(a) * radio * 0.42), cz = (int) (Math.sin(a) * radio * 0.42);
+            int y = SUELO + 7;
+            isla(cx, cz, 3, y);
+            if (i % 2 == 0) bovedaPendiente = true;
+            cofre(cx, y + 1, cz, false);
+            bovedaPendiente = false;
+            poner(cx, y + 2, cz, Blocks.LANTERN);
+        }
+        // Isla central: buen botín, pero no decide la partida
+        int yc = SUELO + 3;
+        isla(0, 0, 9, yc);
+        for (int[] c : new int[][]{{-5, -5}, {5, -5}, {-5, 5}, {5, 5}}) {
+            for (int h = 1; h <= 5; h++) poner(c[0], yc + h, c[1], tema.tronco());
+            poner(c[0], yc + 6, c[1], Blocks.LANTERN);
+        }
+        cofre(2, yc + 1, 0, true);
+        cofre(-2, yc + 1, 0, true);
+        cofre(0, yc + 1, -2, true);
+        poner(0, yc + 1, 2, Blocks.BEACON);
     }
 
     // ---------------- Charcos y flora ----------------

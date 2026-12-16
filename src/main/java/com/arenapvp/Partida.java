@@ -3,7 +3,10 @@ package com.arenapvp;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.LanternBlock;
+import net.minecraft.block.LeavesBlock;
 import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.entity.mob.Monster;
 import net.minecraft.block.entity.ChestBlockEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.attribute.EntityAttributes;
@@ -78,6 +81,8 @@ public class Partida {
     public Estadisticas stats;
     private long proxSemilla;
     private int temaActual = -1;
+    private boolean proxIslas, auto = true;
+    private int ultimoRadio = 60, autoTicks = -1;
 
     public Partida(MinecraftServer server) {
         this.server = server;
@@ -85,7 +90,8 @@ public class Partida {
             var archivo = Respaldo.carpeta(server).resolve("arena.dat");
             if (Files.exists(archivo)) {
                 NbtCompound n = NbtIo.readCompressed(archivo, NbtSizeTracker.ofUnlimitedBytes());
-                arena = new Arena(n.getInt("radio"), n.getLong("semilla"));
+                arena = new Arena(n.getInt("radio"), n.getLong("semilla"), n.getBoolean("islas"));
+                ultimoRadio = n.getInt("radio");
                 estado = Estado.LISTA;
             }
         } catch (IOException e) {
@@ -94,7 +100,9 @@ public class Partida {
         stats = new Estadisticas(server);
         if (arena != null) temaActual = Arena.indiceTema(arena.semilla);
         elegirProxima();
+        calcularParkour();
         construirLobby();
+        if (auto && arena == null && mundo() != null) generar(ultimoRadio);
     }
 
     private void elegirProxima() {
@@ -103,6 +111,11 @@ public class Partida {
             semilla = azar.nextLong();
         } while (Arena.TOTAL_TEMAS > 1 && Arena.indiceTema(semilla) == temaActual);
         proxSemilla = semilla;
+        proxIslas = azar.nextInt(4) == 0;
+    }
+
+    private String nombreProx() {
+        return (proxIslas ? "Islas PvP · " : "") + Arena.nombreTema(proxSemilla);
     }
 
     public ServerWorld mundo() {
@@ -112,9 +125,18 @@ public class Partida {
     // ---------------- Comandos ----------------
 
     public String generar(int radio) {
+        return generar(radio, proxIslas);
+    }
+
+    public String generarIslas(int radio) {
+        return generar(radio, true);
+    }
+
+    public String generar(int radio, boolean islas) {
         if (mundo() == null) return "No existe la dimensión de la arena. Revisa que el mod cargó bien.";
         if (estado != Estado.VACIA) return "Ya hay una arena (estado: " + estado + "). Usa /arena borrar primero.";
-        arena = new Arena(radio, proxSemilla);
+        arena = new Arena(radio, proxSemilla, islas);
+        ultimoRadio = radio;
         temaActual = Arena.indiceTema(proxSemilla);
         elegirProxima();
         construccion = arena.bloques.entrySet().iterator();
@@ -123,6 +145,7 @@ public class Partida {
             NbtCompound n = new NbtCompound();
             n.putInt("radio", radio);
             n.putLong("semilla", arena.semilla);
+            n.putBoolean("islas", islas);
             NbtIo.writeCompressed(n, Respaldo.carpeta(server).resolve("arena.dat"));
         } catch (IOException e) {
             e.printStackTrace();
@@ -158,6 +181,12 @@ public class Partida {
         p.sendMessage(Text.literal("§6[Arena] §fVolviste a tu mundo."), false);
     }
 
+    public String auto(boolean activo) {
+        auto = activo;
+        autoTicks = -1;
+        return "Modo automático " + (activo ? "activado: se genera, inicia y borra solo." : "desactivado: todo con comandos.");
+    }
+
     public List<String> ranking() {
         List<String> l = new ArrayList<>();
         l.add("§6§lRANKING §7(jugadores activos)");
@@ -184,6 +213,7 @@ public class Partida {
         bajas.clear();
         Collections.shuffle(lista);
         int i = 0;
+        int desfase = arena.islas ? azar.nextInt(arena.spawns.size()) : 0;
         for (ServerPlayerEntity p : lista) {
             if (!Respaldo.guardar(p)) continue;
             p.stopRiding();
@@ -195,10 +225,17 @@ public class Partida {
             congelar(p, true);
             p.setHealth(p.getMaxHealth());
             p.getHungerManager().setFoodLevel(20);
-            double a = 2 * Math.PI * i++ / lista.size();
-            int x = (int) (Math.cos(a) * arena.radio * 0.82), z = (int) (Math.sin(a) * arena.radio * 0.82);
+            double a = 2 * Math.PI * i / lista.size();
+            int x = (int) (Math.cos(a) * arena.radio * 0.82), z = (int) (Math.sin(a) * arena.radio * 0.82), y = arena.altura(x, z) + 1;
+            if (arena.islas) {
+                int[] sp = arena.spawns.get(((int) (i * (double) arena.spawns.size() / lista.size()) + desfase) % arena.spawns.size());
+                x = sp[0];
+                y = sp[1];
+                z = sp[2];
+            }
+            i++;
             float yaw = (float) Math.toDegrees(Math.atan2(x, -z));
-            p.teleport(mundo(), x + 0.5, arena.altura(x, z) + 1, z + 0.5, yaw, 0);
+            p.teleport(mundo(), x + 0.5, y, z + 0.5, yaw, 0);
             vivos.add(p.getUuid());
             peleadores.add(p.getUuid());
         }
@@ -244,11 +281,20 @@ public class Partida {
             case BORRANDO -> limpiar();
             default -> {}
         }
-        if (ticks % SEG == 0 && mundo() != null) {
-            for (ServerPlayerEntity p : mundo().getPlayers())
-                if (p.getY() < 20 && !vivos.contains(p.getUuid()))
-                    p.teleport(mundo(), 0.5, LOBBY_Y + 1, 6.5, 180, 0);
-            actualizarLobby();
+        autoInicio();
+        if (mundo() != null) {
+            vigilarLobby();
+            if (estado == Estado.PELEA && ticks % SEG == 0)
+                for (ServerPlayerEntity p : conectados()) if (vivos.contains(p.getUuid())) Armas.efectosSet(p);
+            if (ticks % SEG == 0) {
+                for (ServerPlayerEntity p : mundo().getPlayers())
+                    if (p.getY() < 20 && !vivos.contains(p.getUuid()))
+                        p.teleport(mundo(), 0.5, LOBBY_Y + 1, 7.5, 180, 0);
+                for (Entity e : mundo().getOtherEntities(null, new Box(-35, LOBBY_Y - 10, -35, 140, LOBBY_Y + 40, 35),
+                        x -> x instanceof Monster))
+                    e.discard();
+                actualizarLobby();
+            }
         }
     }
 
@@ -305,6 +351,11 @@ public class Partida {
         p.getInventory().insertStack(new ItemStack(Items.OAK_PLANKS, 32));
         p.getInventory().insertStack(new ItemStack(Items.ARROW, 16));
         p.getInventory().insertStack(Armas.movimiento());
+        if (arena.islas) {
+            p.getInventory().insertStack(new ItemStack(Items.WHITE_WOOL, 64));
+            p.getInventory().insertStack(new ItemStack(Items.WHITE_WOOL, 64));
+            p.getInventory().insertStack(new ItemStack(Items.ENDER_PEARL, 2));
+        }
     }
 
     /** Durante la cuenta atrás nadie camina ni salta. */
@@ -478,6 +529,34 @@ public class Partida {
         quitarInterfaz();
     }
 
+    /** Con el modo automático, la partida arranca sola cuando hay 2 o más jugadores en el lobby. */
+    private void autoInicio() {
+        if (!auto || estado != Estado.LISTA || mundo() == null) {
+            autoTicks = -1;
+            return;
+        }
+        List<ServerPlayerEntity> lobby = new ArrayList<>();
+        for (ServerPlayerEntity p : mundo().getPlayers()) if (p.getY() >= LOBBY_Y - 50 && !p.isDead()) lobby.add(p);
+        if (lobby.size() < 2) {
+            autoTicks = -1;
+            return;
+        }
+        if (autoTicks < 0) {
+            autoTicks = 30 * SEG;
+            anunciar("§e¡Ya hay jugadores! La partida empieza en 30 segundos.");
+        }
+        autoTicks--;
+        int seg = autoTicks / SEG;
+        if (autoTicks % SEG == 0 && seg > 0 && (seg == 20 || seg == 10 || seg <= 5))
+            for (ServerPlayerEntity p : lobby) p.sendMessage(Text.literal("§eComienza en §c" + seg), true);
+        if (autoTicks <= 0) {
+            autoTicks = -1;
+            inscritos.clear();
+            for (ServerPlayerEntity p : lobby) inscritos.add(p.getUuid());
+            iniciar();
+        }
+    }
+
     private void todosAlLobby() {
         quitarEventos();
         quitarInterfaz();
@@ -536,7 +615,8 @@ public class Partida {
         } catch (IOException e) {
             e.printStackTrace();
         }
-        anunciar("§aArena borrada. §fSiguiente mapa: §e" + Arena.nombreTema(proxSemilla) + " §7· /arena generar");
+        anunciar("§aArena borrada. §fSiguiente mapa: §e" + nombreProx());
+        if (auto && mundo() != null) generar(ultimoRadio);
     }
 
     private void limpiarEntidades() {
@@ -546,17 +626,22 @@ public class Partida {
     }
 
     private void llenarCofres() {
-        for (BlockPos pos : arena.cofres) llenar(pos, false);
-        for (BlockPos pos : arena.cofresCentro) llenar(pos, true);
+        for (BlockPos pos : arena.cofres) llenar(pos, 0);
+        for (BlockPos pos : arena.cofresBoveda) llenar(pos, 2);
+        for (BlockPos pos : arena.cofresCentro) llenar(pos, 1);
     }
 
     public void llenar(BlockPos pos, boolean legendario) {
+        llenar(pos, legendario ? 2 : 0);
+    }
+
+    /** Un cofre con 'legendarios' objetos de élite y el resto de botín normal. */
+    private void llenar(BlockPos pos, int legendarios) {
         if (mundo().getBlockEntity(pos) instanceof ChestBlockEntity cofre) {
             cofre.clear();
             int n = 4 + azar.nextInt(4);
             for (int i = 0; i < n; i++)
-                cofre.setStack(azar.nextInt(27),
-                        legendario && i < 2 ? Armas.legendario(mundo()) : Armas.botin(mundo()));
+                cofre.setStack(azar.nextInt(27), i < legendarios ? Armas.legendario(mundo()) : Armas.botin(mundo()));
         }
     }
 
@@ -566,6 +651,7 @@ public class Partida {
         if (!vivos.contains(p.getUuid())) {
             Eventos.restaurarAtributos(p);
             Respaldo.restaurar(p);
+            irAlLobby(p); // el lobby es el punto de entrada del mundo
         }
     }
 
@@ -616,41 +702,205 @@ public class Partida {
         p.getHungerManager().setFoodLevel(20);
         double a = azar.nextDouble() * Math.PI * 2, r = 5 + azar.nextInt(5);
         double x = Math.cos(a) * r, z = Math.sin(a) * r;
+        progreso.remove(p.getUuid());
         p.teleport(mundo(), x + 0.5, LOBBY_Y + 1, z + 0.5, (float) Math.toDegrees(Math.atan2(x, -z)), 0);
         p.sendMessage(Text.literal("§6[Arena] §fEstás en el lobby. §7/arena salir §fpara volver a tu mundo."), false);
+    }
+
+    private static final int R_LOBBY = 24;
+    private final List<int[]> parkour = new ArrayList<>(); // x, y, z, tipo (0 normal, 1 checkpoint, 2 meta)
+    private final Map<UUID, Integer> progreso = new HashMap<>();
+
+    private void calcularParkour() {
+        parkour.clear();
+        int x = 31, y = LOBBY_Y, z = 0;
+        parkour.add(new int[]{x, y, z, 1});
+        for (int i = 1; i <= 24; i++) {
+            int dy = i % 3 == 1 ? 1 : 0;
+            int dx = (dy == 0 && i % 7 == 3) ? 4 : 3;
+            int dz = switch (i % 5) {
+                case 0 -> 1;
+                case 2 -> -1;
+                default -> 0;
+            };
+            x += dx;
+            y += dy;
+            z += dz;
+            parkour.add(new int[]{x, y, z, i % 8 == 0 ? 1 : 0});
+        }
+        parkour.add(new int[]{x + 4, y + 1, z, 2});
     }
 
     private void construirLobby() {
         ServerWorld w = mundo();
         if (w == null) return;
-        BlockPos marca = new BlockPos(0, LOBBY_Y - 2, 0);
-        if (w.getBlockState(marca).isOf(Blocks.SEA_LANTERN)) return;
-        final int R = 15;
+        final int R = R_LOBBY, Y = LOBBY_Y;
+        BlockPos marca = new BlockPos(0, Y - 3, 0);
+        if (w.getBlockState(marca).isOf(Blocks.CRYING_OBSIDIAN)) return;
+        BlockState aire = Blocks.AIR.getDefaultState();
+        for (int x = -R - 3; x <= R + 3; x++)
+            for (int z = -R - 3; z <= R + 3; z++)
+                for (int y = Y - 16; y <= Y + 20; y++) {
+                    BlockPos q = new BlockPos(x, y, z);
+                    if (!w.getBlockState(q).isAir()) w.setBlockState(q, aire, FLAGS);
+                }
+        Random flor = new Random(4242);
+        BlockState hojasRosa = Blocks.CHERRY_LEAVES.getDefaultState().with(LeavesBlock.PERSISTENT, true);
+        BlockState hojasRoble = Blocks.OAK_LEAVES.getDefaultState().with(LeavesBlock.PERSISTENT, true);
+        Block[] flores = {Blocks.DANDELION, Blocks.POPPY, Blocks.CORNFLOWER, Blocks.PINK_TULIP, Blocks.ALLIUM, Blocks.OXEYE_DAISY};
         for (int x = -R; x <= R; x++)
             for (int z = -R; z <= R; z++) {
                 double d = Math.hypot(x, z);
                 if (d > R) continue;
-                Block piso;
-                if (d <= 3.5) piso = Blocks.GOLD_BLOCK;
-                else if (d <= 8) piso = ((x + z) & 1) == 0 ? Blocks.WHITE_CONCRETE : Blocks.LIGHT_GRAY_CONCRETE;
-                else if (d <= 13) piso = ((x + z) & 1) == 0 ? Blocks.POLISHED_BLACKSTONE : Blocks.POLISHED_DEEPSLATE;
-                else piso = (x + z) % 3 == 0 ? Blocks.SEA_LANTERN : Blocks.QUARTZ_BLOCK;
-                w.setBlockState(new BlockPos(x, LOBBY_Y, z), piso.getDefaultState(), FLAGS);
-                w.setBlockState(new BlockPos(x, LOBBY_Y - 1, z), Blocks.DEEPSLATE_TILES.getDefaultState(), FLAGS);
-                if (d > R - 1) for (int y = 1; y <= 12; y++)
-                    w.setBlockState(new BlockPos(x, LOBBY_Y + y, z), Blocks.BARRIER.getDefaultState(), FLAGS);
+                boolean puertaEste = x > 0 && Math.abs(z) <= 3;
+                Block piso, base = Blocks.DEEPSLATE_TILES;
+                if (d <= 2.6) piso = Blocks.WATER;
+                else if (d <= 3.6) piso = Blocks.QUARTZ_BLOCK;
+                else if (d <= 7) piso = ((x + z) & 1) == 0 ? Blocks.SMOOTH_QUARTZ : Blocks.POLISHED_DIORITE;
+                else if (d <= 8) piso = Blocks.GOLD_BLOCK;
+                else if (d <= 10) piso = Blocks.POLISHED_BLACKSTONE;
+                else if (d > R - 2) piso = (x + z) % 5 == 0 ? Blocks.SEA_LANTERN : Blocks.QUARTZ_BLOCK;
+                else if (Math.abs(x) <= 2 || Math.abs(z) <= 2) piso = Blocks.STONE_BRICKS;
+                else {
+                    piso = Blocks.GRASS_BLOCK;
+                    base = Blocks.DIRT;
+                }
+                w.setBlockState(new BlockPos(x, Y, z), piso.getDefaultState(), FLAGS);
+                w.setBlockState(new BlockPos(x, Y - 1, z), base.getDefaultState(), FLAGS);
+                int fondo = (int) ((R - d) * 0.45) + 2;
+                for (int k = 2; k <= fondo; k++)
+                    w.setBlockState(new BlockPos(x, Y - k, z),
+                            ((x + z + k) % 3 == 0 ? Blocks.DEEPSLATE : Blocks.TUFF).getDefaultState(), FLAGS);
+                if (piso == Blocks.GRASS_BLOCK && flor.nextInt(100) < 28)
+                    w.setBlockState(new BlockPos(x, Y + 1, z),
+                            (flor.nextInt(3) == 0 ? Blocks.SHORT_GRASS : flores[flor.nextInt(flores.length)]).getDefaultState(), FLAGS);
+                if (d > R - 2 && !puertaEste)
+                    w.setBlockState(new BlockPos(x, Y + 1, z), Blocks.QUARTZ_SLAB.getDefaultState(), FLAGS);
+                if (d > R - 1 && !puertaEste)
+                    for (int y = 2; y <= 14; y++)
+                        w.setBlockState(new BlockPos(x, Y + y, z), Blocks.BARRIER.getDefaultState(), FLAGS);
+            }
+        // Fuente central
+        for (int x = -3; x <= 3; x++)
+            for (int z = -3; z <= 3; z++) {
+                double d = Math.hypot(x, z);
+                if (d > 2.6 && d <= 3.6) w.setBlockState(new BlockPos(x, Y + 1, z), Blocks.QUARTZ_BLOCK.getDefaultState(), FLAGS);
             }
         for (int x = -1; x <= 1; x++)
             for (int z = -1; z <= 1; z++)
-                w.setBlockState(new BlockPos(x, LOBBY_Y - 1, z), Blocks.IRON_BLOCK.getDefaultState(), FLAGS);
-        w.setBlockState(new BlockPos(0, LOBBY_Y, 0), Blocks.BEACON.getDefaultState(), FLAGS);
-        w.setBlockState(marca, Blocks.SEA_LANTERN.getDefaultState(), FLAGS);
-        for (int sx : new int[]{-8, 8})
-            for (int sz : new int[]{-8, 8}) {
-                for (int y = 1; y <= 5; y++)
-                    w.setBlockState(new BlockPos(sx, LOBBY_Y + y, sz), Blocks.QUARTZ_PILLAR.getDefaultState(), FLAGS);
-                w.setBlockState(new BlockPos(sx, LOBBY_Y + 6, sz), Blocks.SEA_LANTERN.getDefaultState(), FLAGS);
+                w.setBlockState(new BlockPos(x, Y - 1, z), Blocks.IRON_BLOCK.getDefaultState(), FLAGS);
+        w.setBlockState(new BlockPos(0, Y, 0), Blocks.BEACON.getDefaultState(), FLAGS);
+        // Tótems de la plaza
+        for (int sx : new int[]{-6, 6})
+            for (int sz : new int[]{-6, 6}) {
+                for (int y = 1; y <= 4; y++)
+                    w.setBlockState(new BlockPos(sx, Y + y, sz), Blocks.QUARTZ_PILLAR.getDefaultState(), FLAGS);
+                w.setBlockState(new BlockPos(sx, Y + 5, sz), Blocks.SEA_LANTERN.getDefaultState(), FLAGS);
             }
+        // Farolas
+        for (int i = 0; i < 12; i++) {
+            double a = i * Math.PI / 6 + Math.PI / 12;
+            int fx = (int) Math.round(Math.cos(a) * 11.5), fz = (int) Math.round(Math.sin(a) * 11.5);
+            if (Math.abs(fx) <= 3 || Math.abs(fz) <= 3) continue;
+            for (int y = 1; y <= 3; y++) w.setBlockState(new BlockPos(fx, Y + y, fz), Blocks.OAK_FENCE.getDefaultState(), FLAGS);
+            w.setBlockState(new BlockPos(fx, Y + 4, fz), Blocks.LANTERN.getDefaultState(), FLAGS);
+        }
+        // Árboles
+        for (int intento = 0, n = 0; intento < 200 && n < 16; intento++) {
+            double a = flor.nextDouble() * Math.PI * 2, d = 13 + flor.nextDouble() * 8;
+            int tx = (int) (Math.cos(a) * d), tz = (int) (Math.sin(a) * d);
+            if (Math.abs(tx) <= 4 || Math.abs(tz) <= 4) continue;
+            boolean rosa = n % 2 == 0;
+            int alto = 4 + flor.nextInt(2);
+            BlockState hojas = rosa ? hojasRosa : hojasRoble;
+            for (int dx = -2; dx <= 2; dx++)
+                for (int dy = -1; dy <= 2; dy++)
+                    for (int dz = -2; dz <= 2; dz++)
+                        if (dx * dx + dy * dy * 2 + dz * dz <= 5)
+                            w.setBlockState(new BlockPos(tx + dx, Y + 1 + alto + dy, tz + dz), hojas, FLAGS);
+            for (int y = 1; y <= alto; y++)
+                w.setBlockState(new BlockPos(tx, Y + y, tz), (rosa ? Blocks.CHERRY_LOG : Blocks.OAK_LOG).getDefaultState(), FLAGS);
+            n++;
+        }
+        // Arcos de entrada en los cuatro puntos cardinales
+        int[][] dirs = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+        for (int[] u : dirs) {
+            int cx = u[0] * 21, cz = u[1] * 21, px = -u[1], pz = u[0];
+            for (int t : new int[]{-4, 4})
+                for (int y = 1; y <= 6; y++)
+                    w.setBlockState(new BlockPos(cx + px * t, Y + y, cz + pz * t), Blocks.QUARTZ_PILLAR.getDefaultState(), FLAGS);
+            for (int t = -4; t <= 4; t++)
+                w.setBlockState(new BlockPos(cx + px * t, Y + 7, cz + pz * t),
+                        Math.abs(t) == 4 || t == 0 ? Blocks.CHISELED_QUARTZ_BLOCK.getDefaultState() : Blocks.QUARTZ_SLAB.getDefaultState(), FLAGS);
+            w.setBlockState(new BlockPos(cx, Y + 6, cz), Blocks.LANTERN.getDefaultState().with(LanternBlock.HANGING, true), FLAGS);
+        }
+        // Puente al parkour
+        for (int x = R - 2; x <= 31; x++)
+            for (int z = -2; z <= 2; z++) {
+                w.setBlockState(new BlockPos(x, Y, z), (x % 4 == 0 ? Blocks.SEA_LANTERN : Blocks.QUARTZ_BLOCK).getDefaultState(), FLAGS);
+                if (Math.abs(z) == 2 && x > R) w.setBlockState(new BlockPos(x, Y + 1, z), Blocks.OAK_FENCE.getDefaultState(), FLAGS);
+            }
+        // Parkour
+        Block[] colores = {Blocks.WHITE_CONCRETE, Blocks.LIGHT_BLUE_CONCRETE, Blocks.CYAN_CONCRETE, Blocks.LIME_CONCRETE,
+                Blocks.YELLOW_CONCRETE, Blocks.ORANGE_CONCRETE, Blocks.PINK_CONCRETE, Blocks.MAGENTA_CONCRETE};
+        for (int i = 0; i < parkour.size(); i++) {
+            int[] a = parkour.get(i);
+            int radio = a[3] == 2 ? 2 : a[3] == 1 ? 1 : 0;
+            Block b = a[3] == 2 ? Blocks.GOLD_BLOCK : a[3] == 1 ? Blocks.EMERALD_BLOCK : colores[i % colores.length];
+            for (int dx = -radio; dx <= radio; dx++)
+                for (int dz = -radio; dz <= radio; dz++)
+                    w.setBlockState(new BlockPos(a[0] + dx, a[1], a[2] + dz), b.getDefaultState(), FLAGS);
+        }
+        int[] meta = parkour.get(parkour.size() - 1);
+        for (int dx : new int[]{-2, 2})
+            for (int dz : new int[]{-2, 2}) {
+                for (int y = 1; y <= 3; y++)
+                    w.setBlockState(new BlockPos(meta[0] + dx, meta[1] + y, meta[2] + dz), Blocks.QUARTZ_PILLAR.getDefaultState(), FLAGS);
+                w.setBlockState(new BlockPos(meta[0] + dx, meta[1] + 4, meta[2] + dz), Blocks.SEA_LANTERN.getDefaultState(), FLAGS);
+            }
+        w.setBlockState(marca, Blocks.CRYING_OBSIDIAN.getDefaultState(), FLAGS);
+    }
+
+    /** Rescata a quien cae del parkour y revisa checkpoints y meta. Se llama cada tick. */
+    private void vigilarLobby() {
+        for (ServerPlayerEntity p : mundo().getPlayers()) {
+            if (vivos.contains(p.getUuid())) continue;
+            double y = p.getY();
+            if (y < LOBBY_Y - 60 || y > LOBBY_Y + 60) continue;
+            boolean enParkour = p.getX() > R_LOBBY - 2;
+            if (y < LOBBY_Y - 6) {
+                if (p.interactionManager.getGameMode() != GameMode.ADVENTURE) continue;
+                if (enParkour) {
+                    int[] c = parkour.get(Math.min(progreso.getOrDefault(p.getUuid(), 0), parkour.size() - 1));
+                    p.teleport(mundo(), c[0] + 0.5, c[1] + 1, c[2] + 0.5, -90, 0);
+                } else {
+                    p.teleport(mundo(), 0.5, LOBBY_Y + 1, 7.5, 180, 0);
+                }
+                p.fallDistance = 0;
+                p.setVelocity(0, 0, 0);
+                p.velocityModified = true;
+                continue;
+            }
+            if (!enParkour || ticks % 5 != 0) continue;
+            int actual = progreso.getOrDefault(p.getUuid(), 0);
+            for (int j = parkour.size() - 1; j > actual; j--) {
+                int[] a = parkour.get(j);
+                if (a[3] == 0) continue;
+                double r = a[3] == 2 ? 3 : 2.2;
+                if (Math.abs(p.getX() - (a[0] + 0.5)) > r || Math.abs(p.getZ() - (a[2] + 0.5)) > r) continue;
+                if (y < a[1] || y > a[1] + 2.5) continue;
+                if (a[3] == 2) {
+                    titulo(List.of(p), "§a§l¡PARKOUR COMPLETADO!", "§7Mucha agilidad");
+                    mundo().spawnParticles(ParticleTypes.FIREWORK, p.getX(), p.getY() + 1, p.getZ(), 60, 1, 1, 1, 0.15);
+                    progreso.remove(p.getUuid());
+                    p.teleport(mundo(), 0.5, LOBBY_Y + 1, 7.5, 180, 0);
+                } else {
+                    progreso.put(p.getUuid(), j);
+                    p.sendMessage(Text.literal("§aCheckpoint guardado"), true);
+                }
+                break;
+            }
+        }
     }
 
     private void lineaLobby(int orden, String texto) {
@@ -688,10 +938,10 @@ public class Partida {
             marcador.setObjectiveSlot(ScoreboardDisplaySlot.SIDEBAR, tablaLobby);
         }
         boolean hayArena = arena != null && (estado == Estado.LISTA || estado == Estado.GENERANDO);
-        String siguiente = hayArena ? arena.nombre : Arena.nombreTema(proxSemilla);
+        String siguiente = hayArena ? arena.nombre : nombreProx();
         String situacion = switch (estado) {
             case GENERANDO -> "§6Construyendo...";
-            case LISTA -> "§aLista · /arena iniciar";
+            case LISTA -> auto ? (autoTicks > 0 ? "§eInicia en " + (autoTicks / SEG + 1) + " s" : "§aLista · faltan jugadores (2)") : "§aLista · /arena iniciar";
             case BORRANDO -> "§7Limpiando arena...";
             default -> "§7Esperando · /arena generar";
         };

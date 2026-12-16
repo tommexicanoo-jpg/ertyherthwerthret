@@ -36,6 +36,9 @@ import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
 
+import net.minecraft.component.type.CustomModelDataComponent;
+import net.minecraft.component.type.DyedColorComponent;
+import net.minecraft.entity.EquipmentSlot;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +89,118 @@ public class Armas {
             new Arma("perforadora", Items.CROSSBOW, "Ballesta Perforadora", "Atraviesa a todos", Formatting.DARK_GRAY, 0, 0,
                     Enchantments.PIERCING, 4, Enchantments.QUICK_CHARGE, 1)
     );
+
+
+    // ---------------- Objetos propios (con textura en el pack de recursos) ----------------
+
+    private record Obj(String id, Item item, String nombre, String lore, Formatting color, int cmd, double dano, double vel) {}
+
+    private static final List<Obj> ARMAS_X = List.of(
+            new Obj("motosierra", Items.NETHERITE_AXE, "Motosierra", "Zumbido infernal: sangrado Wither", Formatting.GOLD, 1001, 4.0, 0.0),
+            new Obj("katana", Items.DIAMOND_SWORD, "Katana Helada", "Congela a quien toca", Formatting.AQUA, 1002, 4.0, -1.0),
+            new Obj("martillo", Items.NETHERITE_PICKAXE, "Martillo Sísmico", "Clic derecho: sacude el suelo", Formatting.DARK_RED, 1003, 7.0, -3.2),
+            new Obj("guante", Items.ECHO_SHARD, "Guante Gravitatorio", "Clic derecho: atrae a los enemigos", Formatting.DARK_PURPLE, 1004, 0, 0),
+            new Obj("cohetes", Items.FIREWORK_STAR, "Lanzacohetes", "Clic derecho: cohete explosivo (cohete-salto)", Formatting.RED, 1005, 0, 0),
+            new Obj("berserker", Items.NETHERITE_AXE, "Hacha Berserker", "Con poca vida pega mucho más fuerte", Formatting.DARK_RED, 1006, 7.0, -3.0)
+    );
+
+    private static final List<Obj> UTILES_X = List.of(
+            new Obj("botiquin", Items.RED_DYE, "Botiquín", "Clic derecho: te cura", Formatting.RED, 1010, 0, 0),
+            new Obj("mochila", Items.NAUTILUS_SHELL, "Mochila Cohete", "Clic derecho: vuelas un rato", Formatting.GOLD, 1011, 0, 0),
+            new Obj("energia", Items.HEART_OF_THE_SEA, "Escudo de Energía", "Clic derecho: corazones extra", Formatting.BLUE, 1012, 0, 0)
+    );
+
+    /** id, nombre, color del tinte, cmd base, armadura por pieza (casco, peto, pantalón, botas), dureza, retroceso, velocidad */
+    private record Set(String id, String nombre, Formatting color, int tinte, int cmd, int[] armadura,
+                       double dureza, double kb, double vel, String lore) {}
+
+    private static final List<Set> SETS = List.of(
+            new Set("onix", "Ónix", Formatting.DARK_GRAY, 0x2B2B35, 1100, new int[]{3, 8, 6, 3}, 3.0, 0.1, -0.03,
+                    "Set completo: resistencia. Pesada y dura"),
+            new Set("fenix", "Fénix", Formatting.GOLD, 0xFF6A00, 1110, new int[]{3, 7, 5, 2}, 1.0, 0.0, 0.0,
+                    "Set completo: inmune al fuego y se cura al borde de la muerte"),
+            new Set("espectral", "Espectral", Formatting.WHITE, 0xEAF6FF, 1120, new int[]{2, 5, 4, 2}, 0.0, 0.0, 0.02,
+                    "Set completo: velocidad y salto")
+    );
+
+    private static final EquipmentSlot[] PIEZAS = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+    private static final Item[] BASES = {Items.LEATHER_HELMET, Items.LEATHER_CHESTPLATE, Items.LEATHER_LEGGINGS, Items.LEATHER_BOOTS};
+    private static final String[] NOMBRES_PIEZA = {"Casco", "Peto", "Pantalones", "Botas"};
+    private static final AttributeModifierSlot[] RANURAS = {AttributeModifierSlot.HEAD, AttributeModifierSlot.CHEST,
+            AttributeModifierSlot.LEGS, AttributeModifierSlot.FEET};
+
+    private static ItemStack objeto(Item item, String id, String nombre, String lore, Formatting color, int cmd, boolean unico) {
+        ItemStack s = new ItemStack(item);
+        if (unico) s.set(DataComponentTypes.MAX_STACK_SIZE, 1);
+        s.set(DataComponentTypes.CUSTOM_NAME, Text.literal("✦ " + nombre).formatted(color, Formatting.BOLD));
+        s.set(DataComponentTypes.LORE, new LoreComponent(List.of(Text.literal(lore).formatted(Formatting.GRAY))));
+        NbtCompound nbt = new NbtCompound();
+        nbt.putString("arena_arma", id);
+        s.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt));
+        s.set(DataComponentTypes.CUSTOM_MODEL_DATA, new CustomModelDataComponent(cmd));
+        return s;
+    }
+
+    public static ItemStack armaX() {
+        Obj o = ARMAS_X.get(AZAR.nextInt(ARMAS_X.size()));
+        ItemStack s = objeto(o.item(), o.id(), o.nombre(), o.lore(), o.color(), o.cmd(), true);
+        if (o.dano() > 0) {
+            s.set(DataComponentTypes.ATTRIBUTE_MODIFIERS, AttributeModifiersComponent.builder()
+                    .add(EntityAttributes.GENERIC_ATTACK_DAMAGE, mod("dano", o.dano()), AttributeModifierSlot.MAINHAND)
+                    .add(EntityAttributes.GENERIC_ATTACK_SPEED, mod("velocidad", o.vel()), AttributeModifierSlot.MAINHAND)
+                    .build());
+        }
+        return s;
+    }
+
+    public static ItemStack utilX() {
+        Obj o = UTILES_X.get(AZAR.nextInt(UTILES_X.size()));
+        return objeto(o.item(), o.id(), o.nombre(), o.lore(), o.color(), o.cmd(), false);
+    }
+
+    public static ItemStack piezaArmadura() {
+        return pieza(SETS.get(AZAR.nextInt(SETS.size())), AZAR.nextInt(4));
+    }
+
+    private static ItemStack pieza(Set set, int i) {
+        ItemStack s = objeto(BASES[i], "armadura_" + set.id(), NOMBRES_PIEZA[i] + " " + set.nombre(), set.lore(), set.color(),
+                set.cmd() + i + 1, true);
+        s.set(DataComponentTypes.DYED_COLOR, new DyedColorComponent(set.tinte(), false));
+        s.set(DataComponentTypes.MAX_DAMAGE, 1200);
+        String n = "armadura_" + PIEZAS[i].getName();
+        AttributeModifiersComponent.Builder b = AttributeModifiersComponent.builder()
+                .add(EntityAttributes.GENERIC_ARMOR, mod(n + "_a", set.armadura()[i]), RANURAS[i]);
+        if (set.dureza() > 0) b.add(EntityAttributes.GENERIC_ARMOR_TOUGHNESS, mod(n + "_t", set.dureza() / 4), RANURAS[i]);
+        if (set.kb() > 0) b.add(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE, mod(n + "_k", set.kb()), RANURAS[i]);
+        if (set.vel() != 0) b.add(EntityAttributes.GENERIC_MOVEMENT_SPEED,
+                new EntityAttributeModifier(Identifier.of(ArenaPvp.ID, n + "_v"), set.vel(),
+                        EntityAttributeModifier.Operation.ADD_MULTIPLIED_BASE), RANURAS[i]);
+        s.set(DataComponentTypes.ATTRIBUTE_MODIFIERS, b.build());
+        return s;
+    }
+
+    /** Bonificación por llevar las cuatro piezas del mismo set. Se llama cada segundo. */
+    public static void efectosSet(ServerPlayerEntity p) {
+        String set = null;
+        for (EquipmentSlot sl : PIEZAS) {
+            String id = id(p.getEquippedStack(sl));
+            if (!id.startsWith("armadura_")) return;
+            if (set == null) set = id;
+            else if (!set.equals(id)) return;
+        }
+        switch (set) {
+            case "armadura_onix" -> efecto(p, StatusEffects.RESISTANCE, 3, 0);
+            case "armadura_fenix" -> {
+                efecto(p, StatusEffects.FIRE_RESISTANCE, 3, 0);
+                if (p.getHealth() < 6) efecto(p, StatusEffects.REGENERATION, 3, 1);
+            }
+            case "armadura_espectral" -> {
+                efecto(p, StatusEffects.SPEED, 3, 0);
+                efecto(p, StatusEffects.JUMP_BOOST, 3, 0);
+            }
+            default -> {}
+        }
+    }
 
     // ---------------- Objetos de movimiento ----------------
 
@@ -151,7 +266,8 @@ public class Armas {
     public static boolean usar(ServerPlayerEntity p, Partida g) {
         ItemStack s = p.getMainHandStack();
         String id = id(s);
-        if (!List.of("sniper", "escopeta", "laser", "zeus", "impulso", "turbo", "planeador").contains(id)) return false;
+        if (!List.of("sniper", "escopeta", "laser", "zeus", "impulso", "turbo", "planeador",
+                "martillo", "guante", "cohetes", "botiquin", "mochila", "energia").contains(id)) return false;
         var enfriamiento = p.getItemCooldownManager();
         if (enfriamiento.isCoolingDown(s.getItem())) return true;
         ServerWorld w = p.getServerWorld();
@@ -228,6 +344,73 @@ public class Armas {
                 p.addStatusEffect(new StatusEffectInstance(StatusEffects.JUMP_BOOST, 200, 2));
                 w.spawnParticles(ParticleTypes.HAPPY_VILLAGER, p.getX(), p.getY() + 1, p.getZ(), 15, 0.4, 0.5, 0.4, 0.1);
             }
+            case "martillo" -> {
+                enfriamiento.set(s.getItem(), 140);
+                for (ServerPlayerEntity v : g.jugadoresVivos()) {
+                    if (v == p || v.distanceTo(p) > 5) continue;
+                    herir(p, v, 4f);
+                    Vec3d lejos = v.getPos().subtract(p.getPos()).normalize();
+                    v.addVelocity(lejos.x * 0.8, 0.9, lejos.z * 0.8);
+                    v.velocityModified = true;
+                }
+                w.spawnParticles(ParticleTypes.EXPLOSION, p.getX(), p.getY() + 0.2, p.getZ(), 6, 2.5, 0.1, 2.5, 0);
+                sonido(w, p, SoundEvents.ENTITY_IRON_GOLEM_ATTACK, 0.5f);
+            }
+            case "guante" -> {
+                enfriamiento.set(s.getItem(), 160);
+                for (ServerPlayerEntity v : g.jugadoresVivos()) {
+                    if (v == p) continue;
+                    Vec3d rel = v.getPos().add(0, v.getHeight() / 2, 0).subtract(ojo);
+                    double t = rel.dotProduct(dir);
+                    if (t < 0 || t > 18 || rel.subtract(dir.multiply(t)).length() > 3.5) continue;
+                    Vec3d haz = ojo.subtract(v.getPos()).normalize();
+                    v.addVelocity(haz.x * 1.4, 0.35, haz.z * 1.4);
+                    v.velocityModified = true;
+                }
+                estela(w, ojo, dir, 18, ParticleTypes.PORTAL, 1.0);
+                sonido(w, p, SoundEvents.ENTITY_ENDER_DRAGON_GROWL, 2f);
+            }
+            case "cohetes" -> {
+                enfriamiento.set(s.getItem(), 90);
+                double max = largo(p, ojo, dir, 60);
+                ServerPlayerEntity directo = primero(p, g, ojo, dir, max, 0.3);
+                if (directo != null) max = directo.getEyePos().distanceTo(ojo);
+                Vec3d punto = ojo.add(dir.multiply(max));
+                estela(w, ojo, dir, max, ParticleTypes.FLAME, 1.2);
+                w.spawnParticles(ParticleTypes.EXPLOSION_EMITTER, punto.x, punto.y, punto.z, 1, 0, 0, 0, 0);
+                for (ServerPlayerEntity v : g.jugadoresVivos()) {
+                    double dist = v.getPos().add(0, 1, 0).distanceTo(punto);
+                    if (dist > 4) continue;
+                    Vec3d lejos = v.getPos().add(0, 1, 0).subtract(punto).normalize();
+                    if (v != p) herir(p, v, (float) Math.max(3, 9 - dist * 1.5));
+                    v.addVelocity(lejos.x * 1.0, 0.6, lejos.z * 1.0);
+                    v.velocityModified = true;
+                }
+                sonido(w, p, SoundEvents.ENTITY_FIREWORK_ROCKET_LARGE_BLAST, 0.5f);
+            }
+            case "botiquin" -> {
+                enfriamiento.set(s.getItem(), 40);
+                s.decrement(1);
+                p.setHealth(Math.min(p.getMaxHealth(), p.getHealth() + 10));
+                p.addStatusEffect(new StatusEffectInstance(StatusEffects.REGENERATION, 100, 0));
+                w.spawnParticles(ParticleTypes.HEART, p.getX(), p.getY() + 1.5, p.getZ(), 8, 0.4, 0.4, 0.4, 0);
+            }
+            case "mochila" -> {
+                enfriamiento.set(s.getItem(), 40);
+                s.decrement(1);
+                p.setVelocity(dir.x * 0.8, 1.2, dir.z * 0.8);
+                p.velocityModified = true;
+                p.fallDistance = 0;
+                p.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOW_FALLING, 100, 0));
+                w.spawnParticles(ParticleTypes.FLAME, p.getX(), p.getY(), p.getZ(), 30, 0.3, 0.1, 0.3, 0.05);
+                sonido(w, p, SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH, 1f);
+            }
+            case "energia" -> {
+                enfriamiento.set(s.getItem(), 40);
+                s.decrement(1);
+                p.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 240, 2));
+                w.spawnParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getY() + 1, p.getZ(), 25, 0.5, 0.7, 0.5, 0.1);
+            }
             default -> { // planeador
                 enfriamiento.set(s.getItem(), 20);
                 s.decrement(1);
@@ -243,6 +426,7 @@ public class Armas {
 
     @SuppressWarnings("unchecked")
     public static ItemStack arma(ServerWorld mundo) {
+        if (AZAR.nextInt(100) < 30) return armaX();
         Arma a = LISTA.get(AZAR.nextInt(LISTA.size()));
         ItemStack s = new ItemStack(a.item());
         s.set(DataComponentTypes.MAX_STACK_SIZE, 1);
@@ -283,6 +467,14 @@ public class Armas {
             case "hueso" -> efecto(victima, StatusEffects.SLOWNESS, 3, 1);
             case "pluma" -> efecto(victima, StatusEffects.LEVITATION, 2, 1);
             case "tinta" -> efecto(victima, StatusEffects.BLINDNESS, 3, 0);
+            case "motosierra" -> efecto(victima, StatusEffects.WITHER, 3, 0);
+            case "katana" -> {
+                efecto(victima, StatusEffects.SLOWNESS, 3, 1);
+                victima.setFrozenTicks(200);
+            }
+            case "berserker" -> {
+                if (atacante.getHealth() < atacante.getMaxHealth() * 0.5) efecto(atacante, StatusEffects.STRENGTH, 3, 1);
+            }
             default -> {}
         }
     }
@@ -313,13 +505,21 @@ public class Armas {
     }
 
     public static ItemStack botin(ServerWorld mundo) {
-        int n = AZAR.nextInt(10);
-        return n < 4 ? arma(mundo) : n < 6 ? comida() : objeto();
+        int n = AZAR.nextInt(20);
+        if (n < 7) return arma(mundo);
+        if (n < 10) return comida();
+        if (n < 12) return piezaArmadura();
+        if (n < 14) return utilX();
+        return objeto();
     }
 
     public static ItemStack legendario(ServerWorld mundo) {
         Item[] opciones = {Items.DIAMOND_SWORD, Items.DIAMOND_CHESTPLATE, Items.DIAMOND_HELMET,
                 Items.ENCHANTED_GOLDEN_APPLE, Items.DIAMOND_AXE};
-        return AZAR.nextBoolean() ? arma(mundo) : new ItemStack(opciones[AZAR.nextInt(opciones.length)]);
+        int n = AZAR.nextInt(10);
+        if (n < 4) return piezaArmadura();
+        if (n < 6) return armaX();
+        if (n < 8) return arma(mundo);
+        return new ItemStack(opciones[AZAR.nextInt(opciones.length)]);
     }
 }
