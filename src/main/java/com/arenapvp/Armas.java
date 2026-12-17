@@ -101,13 +101,20 @@ public class Armas {
             new Obj("martillo", Items.NETHERITE_PICKAXE, "Martillo Sísmico", "Clic derecho: sacude el suelo", Formatting.DARK_RED, 1003, 7.0, -3.2),
             new Obj("guante", Items.ECHO_SHARD, "Guante Gravitatorio", "Clic derecho: atrae a los enemigos", Formatting.DARK_PURPLE, 1004, 0, 0),
             new Obj("cohetes", Items.FIREWORK_STAR, "Lanzacohetes", "Clic derecho: cohete explosivo (cohete-salto)", Formatting.RED, 1005, 0, 0),
-            new Obj("berserker", Items.NETHERITE_AXE, "Hacha Berserker", "Con poca vida pega mucho más fuerte", Formatting.DARK_RED, 1006, 7.0, -3.0)
+            new Obj("berserker", Items.NETHERITE_AXE, "Hacha Berserker", "Con poca vida pega mucho más fuerte", Formatting.DARK_RED, 1006, 7.0, -3.0),
+            new Obj("sable", Items.NETHERITE_SWORD, "Sable de Plasma", "Prende fuego a quien corta", Formatting.AQUA, 1007, 5.0, -1.6),
+            new Obj("guadana", Items.NETHERITE_HOE, "Guadaña del Segador", "Cada golpe te cura", Formatting.DARK_PURPLE, 1008, 6.0, -2.4),
+            new Obj("daga", Items.IRON_SWORD, "Daga Sombría", "Ciega y te vuelve invisible", Formatting.DARK_GREEN, 1009, 2.5, -0.4),
+            new Obj("rayos", Items.PRISMARINE_CRYSTALS, "Pistola de Rayos", "Clic derecho: rayo que salta entre enemigos", Formatting.YELLOW, 1013, 0, 0),
+            new Obj("gancho", Items.LEAD, "Gancho de Agarre", "Clic derecho: te lanzas hacia donde apuntas", Formatting.GRAY, 1014, 0, 0),
+            new Obj("llamas", Items.BLAZE_POWDER, "Lanzallamas", "Clic derecho: abanico de fuego", Formatting.GOLD, 1015, 0, 0)
     );
 
     private static final List<Obj> UTILES_X = List.of(
             new Obj("botiquin", Items.RED_DYE, "Botiquín", "Clic derecho: te cura", Formatting.RED, 1010, 0, 0),
             new Obj("mochila", Items.NAUTILUS_SHELL, "Mochila Cohete", "Clic derecho: vuelas un rato", Formatting.GOLD, 1011, 0, 0),
-            new Obj("energia", Items.HEART_OF_THE_SEA, "Escudo de Energía", "Clic derecho: corazones extra", Formatting.BLUE, 1012, 0, 0)
+            new Obj("energia", Items.HEART_OF_THE_SEA, "Escudo de Energía", "Clic derecho: corazones extra", Formatting.BLUE, 1012, 0, 0),
+            new Obj("congelante", Items.PRISMARINE_SHARD, "Granada Congelante", "Clic derecho: congela una zona", Formatting.AQUA, 1016, 0, 0)
     );
 
     /** id, nombre, color del tinte, cmd base, armadura por pieza (casco, peto, pantalón, botas), dureza, retroceso, velocidad */
@@ -156,6 +163,14 @@ public class Armas {
     public static ItemStack utilX() {
         Obj o = UTILES_X.get(AZAR.nextInt(UTILES_X.size()));
         return objeto(o.item(), o.id(), o.nombre(), o.lore(), o.color(), o.cmd(), false);
+    }
+
+    /** Armadura teñida con el color del equipo, protección similar al hierro. */
+    public static ItemStack[] armaduraEquipo(int tinte) {
+        Set equipo = new Set("equipo", "de equipo", Formatting.WHITE, tinte, 0, new int[]{2, 6, 5, 2}, 0, 0, 0, "Armadura de equipo");
+        ItemStack[] l = new ItemStack[4];
+        for (int i = 0; i < 4; i++) l[i] = pieza(equipo, i);
+        return l;
     }
 
     public static ItemStack piezaArmadura() {
@@ -267,7 +282,8 @@ public class Armas {
         ItemStack s = p.getMainHandStack();
         String id = id(s);
         if (!List.of("sniper", "escopeta", "laser", "zeus", "impulso", "turbo", "planeador",
-                "martillo", "guante", "cohetes", "botiquin", "mochila", "energia").contains(id)) return false;
+                "martillo", "guante", "cohetes", "botiquin", "mochila", "energia",
+                "rayos", "gancho", "llamas", "congelante").contains(id)) return false;
         var enfriamiento = p.getItemCooldownManager();
         if (enfriamiento.isCoolingDown(s.getItem())) return true;
         ServerWorld w = p.getServerWorld();
@@ -411,6 +427,76 @@ public class Armas {
                 p.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 240, 2));
                 w.spawnParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getY() + 1, p.getZ(), 25, 0.5, 0.7, 0.5, 0.1);
             }
+            case "rayos" -> {
+                enfriamiento.set(s.getItem(), 12);
+                double max = largo(p, ojo, dir, 35);
+                ServerPlayerEntity a = primero(p, g, ojo, dir, max, 0.3);
+                Vec3d fin = a != null ? a.getPos().add(0, 1, 0) : ojo.add(dir.multiply(max));
+                estela(w, ojo, fin.subtract(ojo).normalize(), fin.distanceTo(ojo), ParticleTypes.ELECTRIC_SPARK, 0.7);
+                if (a != null) {
+                    herir(p, a, 4f);
+                    ServerPlayerEntity previo = a;
+                    for (int salto = 0; salto < 2; salto++) {
+                        ServerPlayerEntity cerca = null;
+                        for (ServerPlayerEntity v : g.jugadoresVivos())
+                            if (v != p && v != a && v != previo && v.distanceTo(previo) < 6
+                                    && (cerca == null || v.distanceTo(previo) < cerca.distanceTo(previo))) cerca = v;
+                        if (cerca == null) break;
+                        Vec3d d0 = previo.getPos().add(0, 1, 0), d1 = cerca.getPos().add(0, 1, 0);
+                        estela(w, d0, d1.subtract(d0).normalize(), d0.distanceTo(d1), ParticleTypes.ELECTRIC_SPARK, 0.5);
+                        herir(p, cerca, 3f - salto);
+                        previo = cerca;
+                    }
+                }
+                sonido(w, p, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST, 2f);
+            }
+            case "gancho" -> {
+                double max = largo(p, ojo, dir, 45);
+                if (max >= 45) {
+                    enfriamiento.set(s.getItem(), 10);
+                    p.sendMessage(net.minecraft.text.Text.literal("§7Nada a lo que engancharse"), true);
+                } else {
+                    enfriamiento.set(s.getItem(), 35);
+                    Vec3d punto = ojo.add(dir.multiply(max));
+                    Vec3d hacia = punto.subtract(p.getPos());
+                    Vec3d v = hacia.normalize().multiply(Math.min(2.2, 0.8 + hacia.length() / 18));
+                    p.setVelocity(v.x, v.y + 0.3, v.z);
+                    p.velocityModified = true;
+                    p.fallDistance = 0;
+                    estela(w, ojo, dir, max, ParticleTypes.CRIT, 0.8);
+                    sonido(w, p, SoundEvents.ENTITY_FISHING_BOBBER_THROW, 1f);
+                }
+            }
+            case "llamas" -> {
+                enfriamiento.set(s.getItem(), 25);
+                for (int i = 1; i <= 8; i++) {
+                    Vec3d q = ojo.add(dir.multiply(i));
+                    w.spawnParticles(ParticleTypes.FLAME, q.x, q.y - 0.2, q.z, 4, 0.2 + i * 0.07, 0.2 + i * 0.05, 0.2 + i * 0.07, 0.02);
+                }
+                for (ServerPlayerEntity v : g.jugadoresVivos()) {
+                    if (v == p) continue;
+                    Vec3d rel = v.getPos().add(0, v.getHeight() / 2, 0).subtract(ojo);
+                    double t = rel.dotProduct(dir);
+                    if (t < 0 || t > 8 || rel.subtract(dir.multiply(t)).length() > 1.2 + t * 0.15) continue;
+                    v.setOnFireFor(4);
+                    herir(p, v, 2f);
+                }
+                sonido(w, p, SoundEvents.ITEM_FIRECHARGE_USE, 1.2f);
+            }
+            case "congelante" -> {
+                enfriamiento.set(s.getItem(), 40);
+                s.decrement(1);
+                double max = largo(p, ojo, dir, 30);
+                Vec3d punto = ojo.add(dir.multiply(max));
+                estela(w, ojo, dir, max, ParticleTypes.SNOWFLAKE, 0.8);
+                w.spawnParticles(ParticleTypes.SNOWFLAKE, punto.x, punto.y + 0.5, punto.z, 80, 2.5, 1.2, 2.5, 0.05);
+                for (ServerPlayerEntity v : g.jugadoresVivos()) {
+                    if (v.getPos().distanceTo(punto) > 4.5) continue;
+                    v.setFrozenTicks(260);
+                    v.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 80, 2));
+                }
+                sonido(w, p, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST, 1.6f);
+            }
             default -> { // planeador
                 enfriamiento.set(s.getItem(), 20);
                 s.decrement(1);
@@ -426,7 +512,7 @@ public class Armas {
 
     @SuppressWarnings("unchecked")
     public static ItemStack arma(ServerWorld mundo) {
-        if (AZAR.nextInt(100) < 30) return armaX();
+        if (AZAR.nextInt(100) < 55) return armaX();
         Arma a = LISTA.get(AZAR.nextInt(LISTA.size()));
         ItemStack s = new ItemStack(a.item());
         s.set(DataComponentTypes.MAX_STACK_SIZE, 1);
@@ -468,6 +554,12 @@ public class Armas {
             case "pluma" -> efecto(victima, StatusEffects.LEVITATION, 2, 1);
             case "tinta" -> efecto(victima, StatusEffects.BLINDNESS, 3, 0);
             case "motosierra" -> efecto(victima, StatusEffects.WITHER, 3, 0);
+            case "sable" -> victima.setOnFireFor(4);
+            case "guadana" -> atacante.heal(3);
+            case "daga" -> {
+                efecto(victima, StatusEffects.BLINDNESS, 2, 0);
+                efecto(atacante, StatusEffects.INVISIBILITY, 3, 0);
+            }
             case "katana" -> {
                 efecto(victima, StatusEffects.SLOWNESS, 3, 1);
                 victima.setFrozenTicks(200);
@@ -507,9 +599,9 @@ public class Armas {
     public static ItemStack botin(ServerWorld mundo) {
         int n = AZAR.nextInt(20);
         if (n < 7) return arma(mundo);
-        if (n < 10) return comida();
-        if (n < 12) return piezaArmadura();
-        if (n < 14) return utilX();
+        if (n < 9) return comida();
+        if (n < 13) return piezaArmadura();
+        if (n < 16) return utilX();
         return objeto();
     }
 

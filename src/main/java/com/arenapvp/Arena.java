@@ -5,10 +5,12 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.LadderBlock;
 import net.minecraft.block.LeavesBlock;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +78,15 @@ public class Arena {
     public final long semilla;
     public final String nombre;
     public final boolean islas;
+    public final int modo;
+    public final boolean ctf;
+    public final List<int[]> bases = new ArrayList<>(); // x, y, z del mástil de cada equipo
+    public final List<List<int[]>> spawnsEquipo = new ArrayList<>();
+    private final Map<Integer, Map<BlockPos, BlockState>> bandera = new HashMap<>();
+    public static final String[] PREFIJOS = {"", "Islas PvP · ", "Bandera · "};
+    private static final Block[] CONC = {Blocks.RED_CONCRETE, Blocks.BLUE_CONCRETE, Blocks.GREEN_CONCRETE, Blocks.YELLOW_CONCRETE};
+    private static final Block[] LANAS = {Blocks.RED_WOOL, Blocks.BLUE_WOOL, Blocks.GREEN_WOOL, Blocks.YELLOW_WOOL};
+    private static final Block[] BANDERAS = {Blocks.RED_BANNER, Blocks.BLUE_BANNER, Blocks.GREEN_BANNER, Blocks.YELLOW_BANNER};
     public final List<int[]> spawns = new ArrayList<>(); // x, y, z (solo modo islas)
     public final List<BlockPos> cofresBoveda = new ArrayList<>();
     private boolean bovedaPendiente;
@@ -90,16 +101,19 @@ public class Arena {
     private final List<int[]> charcos = new ArrayList<>(); // x, z
 
     public Arena(int radio, long semilla) {
-        this(radio, semilla, false);
+        this(radio, semilla, 0);
     }
 
-    public Arena(int radio, long semilla, boolean islas) {
-        this.islas = islas;
+    /** modo: 0 normal, 1 islas, 2 captura la bandera */
+    public Arena(int radio, long semilla, int modo) {
+        this.modo = modo;
+        this.islas = modo == 1;
+        this.ctf = modo == 2;
         this.radio = radio;
         this.semilla = semilla;
         this.azar = new Random(semilla);
         this.tema = TEMAS[azar.nextInt(TEMAS.length)];
-        this.nombre = (islas ? "Islas PvP · " : "") + tema.nombre();
+        this.nombre = PREFIJOS[modo] + tema.nombre();
         this.fase1 = azar.nextDouble() * 10;
         this.fase2 = azar.nextDouble() * 10;
         if (islas) {
@@ -109,17 +123,29 @@ public class Arena {
 
         planos.add(new int[]{0, 0, 13});
         double giro = azar.nextDouble() * Math.PI;
-        for (int i = 0; i < 9; i++) {
-            double a = giro + i * Math.PI * 2 / 9;
-            planos.add(new int[]{(int) (Math.cos(a) * radio * 0.62), (int) (Math.sin(a) * radio * 0.62), 7});
+        if (ctf) {
+            for (int i = 0; i < 6; i++) {
+                double a = giro + i * Math.PI * 2 / 6;
+                planos.add(new int[]{(int) (Math.cos(a) * radio * 0.42), (int) (Math.sin(a) * radio * 0.42), 7});
+            }
+            for (int e = 0; e < 4; e++) {
+                double a = giro + Math.PI / 4 + e * Math.PI / 2;
+                planos.add(new int[]{(int) (Math.cos(a) * radio * 0.8), (int) (Math.sin(a) * radio * 0.8), 10});
+            }
+        } else {
+            for (int i = 0; i < 9; i++) {
+                double a = giro + i * Math.PI * 2 / 9;
+                planos.add(new int[]{(int) (Math.cos(a) * radio * 0.62), (int) (Math.sin(a) * radio * 0.62), 7});
+            }
         }
+        int nEstruct = ctf ? 7 : planos.size();
 
         terreno();
         for (int i = 1; i < planos.size(); i++) camino(planos.get(i)[0], planos.get(i)[1]);
         coliseo();
         List<Integer> tipos = new ArrayList<>(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9));
         java.util.Collections.shuffle(tipos, azar);
-        for (int i = 1; i < planos.size(); i++) {
+        for (int i = 1; i < nEstruct; i++) {
             int x = planos.get(i)[0], z = planos.get(i)[1];
             bovedaPendiente = i % 3 != 0; // 6 de las 9 estructuras tienen un cofre de bóveda
             switch (tipos.get(i - 1)) {
@@ -136,6 +162,7 @@ public class Arena {
             }
         }
         bovedaPendiente = false;
+        if (ctf) for (int e = 0; e < 4; e++) baseCTF(planos.get(7 + e)[0], planos.get(7 + e)[1], e);
         charcos();
         decoracion();
         flora();
@@ -426,24 +453,117 @@ public class Arena {
     }
 
 
+
+    // ---------------- Captura la bandera ----------------
+
+    private void banderaBloque(int e, int x, int y, int z, Block b) {
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState st = b.getDefaultState();
+        bloques.put(pos, st);
+        bandera.computeIfAbsent(e, k -> new LinkedHashMap<>()).put(pos, st);
+    }
+
+    public void ponerBandera(ServerWorld w, int e) {
+        Map<BlockPos, BlockState> m = bandera.get(e);
+        if (m != null) m.forEach((pos, st) -> w.setBlockState(pos, st));
+    }
+
+    public void quitarBandera(ServerWorld w, int e) {
+        Map<BlockPos, BlockState> m = bandera.get(e);
+        if (m != null) for (BlockPos pos : m.keySet()) w.setBlockState(pos, Blocks.AIR.getDefaultState());
+    }
+
+    private void baseCTF(int cx, int cz, int e) {
+        final int y = SUELO;
+        double ang = Math.atan2(-cz, -cx); // la entrada mira al centro
+        int gx = (int) Math.round(cx + Math.cos(ang) * 9), gz = (int) Math.round(cz + Math.sin(ang) * 9);
+        for (int x = -10; x <= 10; x++)
+            for (int z = -10; z <= 10; z++) {
+                double d = Math.hypot(x, z);
+                if (d <= 8.5) {
+                    Block b = d <= 2.5 ? Blocks.GOLD_BLOCK : d <= 6 ? (((x + z) & 1) == 0 ? CONC[e] : tema.muro()) : tema.muro();
+                    poner(cx + x, y, cz + z, b);
+                    poner(cx + x, y - 1, cz + z, tema.muro());
+                } else if (d <= 9.6 && Math.hypot(cx + x - gx, cz + z - gz) > 2.6) {
+                    int alto = 3 + (((x + z) & 1) == 0 ? 1 : 0);
+                    for (int h = 1; h <= alto; h++) poner(cx + x, y + h, cz + z, h == alto ? CONC[e] : tema.muro());
+                }
+            }
+        for (int sx : new int[]{-6, 6})
+            for (int sz : new int[]{-6, 6}) {
+                for (int h = 1; h <= 6; h++) poner(cx + sx, y + h, cz + sz, tema.tronco());
+                poner(cx + sx, y + 7, cz + sz, LANAS[e]);
+                poner(cx + sx, y + 8, cz + sz, Blocks.LANTERN);
+            }
+        // Mástil y bandera en 3D: tela de lana de dos capas, banner arriba
+        for (int h = 1; h <= 9; h++) poner(cx, y + h, cz, Blocks.OAK_FENCE);
+        banderaBloque(e, cx, y + 10, cz, BANDERAS[e]);
+        for (int fila = 0; fila < 4; fila++)
+            for (int k = 1; k <= 6 - fila; k++)
+                for (int capa = 0; capa < 2; capa++)
+                    banderaBloque(e, cx + k, y + 9 - fila, cz + capa, LANAS[e]);
+        for (int h = 1; h <= 2; h++) poner(cx, y + h, cz, Blocks.OAK_FENCE);
+        int ox = (int) Math.round(cx - Math.cos(ang) * 5), oz = (int) Math.round(cz - Math.sin(ang) * 5);
+        cofre(ox, y + 1, oz, false);
+        List<int[]> sp = new ArrayList<>();
+        for (int[] o : new int[][]{{3, 3}, {-3, 3}, {3, -3}, {-3, -3}}) sp.add(new int[]{cx + o[0], y + 1, cz + o[1]});
+        spawnsEquipo.add(sp);
+        bases.add(new int[]{cx, y, cz});
+    }
+
     // ---------------- Modo islas (estilo SkyWars) ----------------
 
-    /** Isla redonda con base cónica. Devuelve la altura de la superficie. */
+    /** Isla de borde irregular con base cónica, vegetación, cristales y raíces colgantes. */
     private int isla(int cx, int cz, int r, int y) {
-        for (int dx = -r; dx <= r; dx++)
-            for (int dz = -r; dz <= r; dz++) {
-                double d = Math.hypot(dx, dz);
-                if (d > r + 0.3) continue;
-                poner(cx + dx, y, cz + dz, tema.arriba());
+        double f1 = azar.nextDouble() * 6, f2 = azar.nextDouble() * 6;
+        BlockState hojas = tema.hojas().getDefaultState();
+        if (hojas.contains(LeavesBlock.PERSISTENT)) hojas = hojas.with(LeavesBlock.PERSISTENT, true);
+        for (int dx = -r - 3; dx <= r + 3; dx++)
+            for (int dz = -r - 3; dz <= r + 3; dz++) {
+                double d = Math.hypot(dx, dz), a = Math.atan2(dz, dx);
+                double borde = r * (1 + 0.16 * Math.sin(3 * a + f1) + 0.1 * Math.sin(5 * a + f2));
+                if (d > borde) continue;
+                boolean orilla = d > borde - 1.3;
+                poner(cx + dx, y, cz + dz, d < 1.6 || (orilla && azar.nextInt(3) == 0) ? tema.camino() : tema.arriba());
                 poner(cx + dx, y - 1, cz + dz, tema.abajo());
                 poner(cx + dx, y - 2, cz + dz, tema.abajo());
-                int hondo = (int) ((r - d) * 1.3) + 1;
-                for (int k = 3; k <= 2 + hondo; k++) poner(cx + dx, y - k, cz + dz, tema.roca());
-                if (azar.nextInt(9) == 0 && d < r - 1)
-                    bloques.putIfAbsent(new BlockPos(cx + dx, y + 1, cz + dz),
+                int hondo = (int) ((borde - d) * 1.5) + 2 + azar.nextInt(2);
+                for (int k = 3; k <= 2 + hondo; k++) {
+                    int t = azar.nextInt(18);
+                    poner(cx + dx, y - k, cz + dz, t == 0 ? Blocks.AMETHYST_BLOCK : t == 1 ? Blocks.CALCITE : tema.roca());
+                }
+                if (orilla && azar.nextInt(4) == 0)
+                    bloques.putIfAbsent(new BlockPos(cx + dx, y - 3 - hondo, cz + dz), Blocks.HANGING_ROOTS.getDefaultState());
+                if (d > 1.6 && d < borde - 1) {
+                    int t = azar.nextInt(40);
+                    if (t < 7) bloques.putIfAbsent(new BlockPos(cx + dx, y + 1, cz + dz),
                             tema.flora()[azar.nextInt(tema.flora().length)].getDefaultState());
+                    else if (t == 7 && r >= 4) {
+                        bloques.put(new BlockPos(cx + dx, y + 1, cz + dz), hojas);
+                        bloques.put(new BlockPos(cx + dx + 1, y + 1, cz + dz), hojas);
+                        bloques.put(new BlockPos(cx + dx, y + 2, cz + dz), hojas);
+                    }
+                }
             }
+        // Farola en el borde
+        if (r >= 4) {
+            double a = azar.nextDouble() * Math.PI * 2;
+            int fx = cx + (int) Math.round(Math.cos(a) * (r - 1.5)), fz = cz + (int) Math.round(Math.sin(a) * (r - 1.5));
+            for (int h = 1; h <= 3; h++) poner(fx, y + h, fz, Blocks.OAK_FENCE);
+            poner(fx, y + 4, fz, Blocks.LANTERN);
+        }
         return y;
+    }
+
+    /** Piedras sueltas flotando entre dos puntos: ruta sugerida, no un puente completo. */
+    private void piedras(int x0, int y0, int z0, int x1, int y1, int z1) {
+        for (double t = 0.2; t < 0.85; t += 0.09) {
+            if (azar.nextInt(10) < 3) continue;
+            int x = (int) Math.round(x0 + (x1 - x0) * t), z = (int) Math.round(z0 + (z1 - z0) * t);
+            int y = (int) Math.round(y0 + (y1 - y0) * t);
+            poner(x, y, z, tema.muro());
+            if (azar.nextInt(5) == 0) poner(x, y + 1, z, Blocks.LANTERN);
+        }
     }
 
     private void arbolito(int x, int y, int z) {
@@ -457,7 +577,7 @@ public class Arena {
     }
 
     private void construirIslas() {
-        int n = radio >= 100 ? 16 : 12;
+        int n = radio >= 65 ? 16 : 12;
         double giro = azar.nextDouble() * Math.PI;
         // Islas de salida: una por jugador, con dos cofres
         for (int i = 0; i < n; i++) {
@@ -471,6 +591,8 @@ public class Arena {
             cofre(cx - lx * 3 - lz * 2, y + 1, cz - lz * 3 + lx * 2, false);
             cofre(cx - lx * 3 + lz * 2, y + 1, cz - lz * 3 - lx * 2, false);
             poner(cx, y, cz, Blocks.GOLD_BLOCK);
+            double am = giro + Math.PI / n + (i * 6 / n) * Math.PI * 2 / 6;
+            piedras(cx, y, cz, (int) (Math.cos(am) * radio * 0.42), SUELO + 7, (int) (Math.sin(am) * radio * 0.42));
         }
         // Islas intermedias: cofres buenos repartidos, no solo en el centro
         int m = 6;

@@ -96,15 +96,20 @@ public class ArenaPvp implements ModInitializer {
                     return 1;
                 }))
                 .then(literal("generar").requires(ArenaPvp::admin)
-                        .executes(c -> responder(c.getSource(), partida.generar(60)))
+                        .executes(c -> responder(c.getSource(), partida.generar(150)))
                         .then(argument("radio", IntegerArgumentType.integer(40, 250))
                                 .executes(c -> responder(c.getSource(),
                                         partida.generar(IntegerArgumentType.getInteger(c, "radio"))))))
                 .then(literal("islas").requires(ArenaPvp::admin)
-                        .executes(c -> responder(c.getSource(), partida.generarIslas(60)))
-                        .then(argument("radio", IntegerArgumentType.integer(40, 250))
+                        .executes(c -> responder(c.getSource(), partida.generarIslas(75)))
+                        .then(argument("radio", IntegerArgumentType.integer(40, 75))
                                 .executes(c -> responder(c.getSource(),
                                         partida.generarIslas(IntegerArgumentType.getInteger(c, "radio"))))))
+                .then(literal("bandera").requires(ArenaPvp::admin)
+                        .executes(c -> responder(c.getSource(), partida.generarBandera(100)))
+                        .then(argument("radio", IntegerArgumentType.integer(60, 130))
+                                .executes(c -> responder(c.getSource(),
+                                        partida.generarBandera(IntegerArgumentType.getInteger(c, "radio"))))))
                 .then(literal("auto").requires(ArenaPvp::admin)
                         .then(literal("on").executes(c -> responder(c.getSource(), partida.auto(true))))
                         .then(literal("off").executes(c -> responder(c.getSource(), partida.auto(false)))))

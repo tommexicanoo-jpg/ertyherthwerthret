@@ -62,6 +62,14 @@ public class Estadisticas {
         }
     }
 
+    /** Los mejores de siempre (aunque no estén conectados). */
+    public List<Reg> top(int n) {
+        List<Reg> l = new ArrayList<>(datos.values());
+        l.removeIf(r -> r.victorias == 0 && r.bajas == 0);
+        l.sort(Comparator.<Reg>comparingInt(r -> r.victorias).thenComparingInt(r -> r.bajas).reversed());
+        return l.size() > n ? new ArrayList<>(l.subList(0, n)) : l;
+    }
+
     /** Ordena de mejor a peor: victorias y luego bajas. */
     public List<ServerPlayerEntity> ordenar(List<ServerPlayerEntity> lista) {
         List<ServerPlayerEntity> l = new ArrayList<>(lista);
